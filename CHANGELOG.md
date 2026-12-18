@@ -25,9 +25,22 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   squash-only merges), `scripts/ci/check_commit_hygiene.py`,
   `scripts/ci/changelog_section.py`, Dependabot config and `docs/ci-cd.md`.
 - `make ci-local`, `make hygiene` and per-job `ci-*` targets.
+- M5 data pipeline in `rl_inventory.data`, run with
+  `rl-inventory data download | prepare | validate | sample`: idempotent Kaggle
+  download checked against `data/raw/MANIFEST.json`; a long table partitioned by store
+  with calendar, state SNAP flag, weekly price, `price_change_vs_4wk` and
+  `supplier_id` (= department, an assumption); schema and invariant validation that
+  raises `DataValidationError` with every failure; velocity segments and a stratified
+  item sample by category x segment (`smoke`, `sample` and `full` modes); and a
+  date-based train/holdout split.
+- `docs/data.md` data card and an M5-shaped test fixture (`tests/fixtures/m5_factory.py`).
 
 ### Changed
 
+- `data.holdout_days` is replaced by explicit `data.split` dates (train
+  2011-01-29 to 2015-05-23, holdout 2015-05-24 to 2016-05-22); `holdout_days` remains
+  as a derived property. New `data` settings: `raw_dir`, `processed_dir`, `kaggle`,
+  `price_change_window_weeks`, `supplier_level` and `sample`.
 - The coverage gate and `mypy --strict` now also cover the Python scripts under
   `scripts/`.
 - The build backend is pinned to `hatchling<1.32`, so `twine check` can validate the

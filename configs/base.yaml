@@ -35,6 +35,24 @@ env:                            # Sections 2.1 to 2.5
 rl:                             # Section 2.6 objective
   gamma: 0.99
 
-data:                           # Section 4.1
-  holdout_days: 365             # final year kept for validation only
+data:                           # Sections 1.3, 2.2 and 4.1; docs/data.md is the data card
+  raw_dir: data/raw             # relative to the working directory; never committed
+  processed_dir: data/processed
+  kaggle:
+    competition: m5-forecasting-accuracy
+    files: [calendar.csv, sell_prices.csv, sales_train_evaluation.csv]
+  split:                        # inclusive dates; M5 d_1 = 2011-01-29, d_1941 = 2016-05-22
+    train_start: 2011-01-29     # d_1
+    train_end: 2015-05-23       # d_1576
+    holdout_start: 2015-05-24   # d_1577; final 365 days kept for validation only
+    holdout_end: 2016-05-22     # d_1941
+  price_change_window_weeks: 4  # price_change_vs_4wk = price / trailing mean - 1
+  supplier_level: dept_id       # assumption: one supplier per department (7 suppliers)
+  sample:
+    mode: sample                # smoke | sample | full
+    n_items_per_stratum: 20     # items per cat_id x velocity stratum in `sample` mode
+    smoke_items_per_stratum: 1  # items per stratum in `smoke` mode
+    seed: 20261209
+    velocity_thresholds: null   # [slow_max, medium_max] units/day; null = terciles of
+                                # items with non-zero training sales
   decensor_p_threshold: 0.01    # zero-run probability below which a stockout is assumed
