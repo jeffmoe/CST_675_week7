@@ -52,11 +52,24 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   randomization and demand shocks (`scenario`); and the gymnasium environment
   `SingleStoreItemEnv` with a reward scaled by `mu * price`.
 - `docs/design/decisions.md` records the choices the plan leaves open.
+- Fixed allocation and smoothing rules (plan 2.4) in `rl_inventory.env`:
+  `WarehouseAllocator` gives each store its floor
+  `min(q, max(0, floor * D_hat^(L+1) - IP))`, splits the rest by remaining request and
+  scales floors down with a logged `FloorShortfall` when stock is short, all in whole
+  units by largest remainder; `SupplierSmoother` keeps each supplier's rolling 7-day
+  total within +/-cap of the week before, scaling excess down and spreading a drop over
+  the next week within 21 days of cover, with a 14-day warm-up, per-supplier
+  `cap_lifted` and a logged `FloorBreach`.
+- `SharedPolicyVecEnv` (`rl_inventory.env.coupled_env`), a Stable-Baselines3 `VecEnv`
+  over `n_worlds x n_items x n_stores` slots with shared rules per world, auto-reset,
+  `terminal_observation`, per-world metrics (`rl_inventory.env.metrics`) and a floor
+  proxy report (plan 2.7). Slow tests train PPO for two updates on it and time a
+  365-day rollout of 3 worlds x 30 items x 10 stores.
 
 ### Changed
 
 - New `env` settings: `initial_cover_days`, `record_noise`, `observation`,
-  `randomization` and `shocks`. `demand_paths.parquet` now also carries the event
+  `randomization`, `shocks` and `smoothing.warmup_days`. `demand_paths.parquet` now also carries the event
   types and `price_change_vs_4wk`.
 - `data.holdout_days` is replaced by explicit `data.split` dates (train
   2011-01-29 to 2015-05-23, holdout 2015-05-24 to 2016-05-22); `holdout_days` remains
@@ -64,6 +77,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `price_change_window_weeks`, `supplier_level` and `sample`.
 - `data.decensor_p_threshold` moves to `demand.censoring.p_threshold`, in a new
   `demand` config section (`results_dir`, `censoring`, `forecast`, `gate_a`).
+- `InventoryEngine` takes a `smooth=` hook after allocation; `AllocationContext` adds
+  the recorded on-hand, item ids, lead-time demand and the cover limit; `EngineInputs`
+  adds `item_id`; the trace records allocated units. The fixed order cost is charged
+  when units are requested or shipped, and `warehouse_fill_ratio` is allocated /
+  requested units.
 - The coverage gate and `mypy --strict` now also cover the Python scripts under
   `scripts/`.
 - The build backend is pinned to `hatchling<1.32`, so `twine check` can validate the

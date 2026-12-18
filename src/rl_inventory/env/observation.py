@@ -26,7 +26,7 @@ Name                        Meaning and scaling                                 
 ``lead_time_mean``          supplier lead-time mean / max lead time              [0, 1]
 ``lead_time_std``           supplier lead-time std / max lead time               [0, 1]
 ``on_time_rate``            supplier's share of on-time arrivals, recent window  [0, 1]
-``warehouse_fill_ratio``    yesterday's shipped / requested units, chain-wide    [0, 1]
+``warehouse_fill_ratio``    yesterday's allocated / requested units, chain-wide  [0, 1]
 ==========================  ===================================================  ===========
 """
 

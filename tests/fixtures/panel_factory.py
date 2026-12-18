@@ -64,3 +64,40 @@ def split_overrides() -> list[str]:
         f"data.split.holdout_start={HOLDOUT_START.isoformat()}",
         f"data.split.holdout_end={HOLDOUT_END.isoformat()}",
     ]
+
+
+def grid_paths(
+    n_items: int = 3, n_stores: int = 2, n_days: int = N_DAYS, seed: int = 0
+) -> pd.DataFrame:
+    """Demand paths of every item at every store (the layout the coupled env needs).
+
+    Items cycle through :data:`DEPARTMENTS`, so each department is one supplier. An
+    item's rate is shared by its stores, scaled by a store factor.
+    """
+    rng = np.random.default_rng(seed)
+    base = synthetic_paths(n_pairs=1, n_days=n_days, seed=seed)
+    stores = schema.M5_STORES[:n_stores]
+    parts = []
+    for i in range(n_items):
+        dept = DEPARTMENTS[i % len(DEPARTMENTS)]
+        rate = float(rng.uniform(0.5, 8.0))
+        price = float(rng.uniform(1.0, 10.0))
+        for j, store in enumerate(stores):
+            r = rate * (0.6 + 0.8 * j / max(n_stores - 1, 1))
+            weekday = np.asarray(pd.DatetimeIndex(base["date"]).day_of_week)
+            mean = r * (1 + 0.2 * (weekday >= 5))
+            parts.append(
+                base.assign(
+                    store_id=store,
+                    item_id=f"{dept}_{i + 1:03d}",
+                    dept_id=dept,
+                    cat_id=dept.rsplit("_", 1)[0],
+                    state_id=store[:2],
+                    supplier_id=dept,
+                    sell_price=np.float32(price),
+                    demand_decensored=rng.poisson(mean).astype(np.float32),
+                    forecast_mean=mean.astype(np.float32),
+                    mu=np.float32(r * 1.057),
+                )
+            )
+    return pd.concat(parts, ignore_index=True)

@@ -9,8 +9,9 @@ Walmart's M5 sales data is the running example. The design is in
 
 > **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`), the
 > demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
-> inventory simulator (`rl_inventory.env`) exist. The allocation and smoothing rules,
-> baselines, training and the AWS steps are not implemented yet.
+> inventory simulator with its allocation and smoothing rules and a shared-policy
+> `VecEnv` (`rl_inventory.env`) exist. Baselines, training and the AWS steps are not
+> implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -121,8 +122,35 @@ while not engine.done:
 print(engine.fill_rate(), engine.trace.total_cost.sum())
 ```
 
-Choices the plan leaves open (rounding, starting stock, record noise, reward scaling and
-others) are recorded in [docs/design/decisions.md](docs/design/decisions.md).
+### Allocation, smoothing and the shared-policy VecEnv
+
+Two fixed rules (plan 2.4) sit outside the learned policy, so retraining cannot change
+them. `WarehouseAllocator` (`rl_inventory.env.allocation`) splits each item's warehouse
+stock (`warehouse_fill_rate` x requests) across stores, floors first, and logs a
+`FloorShortfall` when the floors do not fit. `SupplierSmoother`
+(`rl_inventory.env.smoothing`) then keeps each supplier's rolling 7-day total within
++/-`env.smoothing.cap` of the week before and logs a `FloorBreach` when that pushes a
+store below its floor. Both plug into `InventoryEngine` (`allocate=`, `smooth=`).
+
+`SharedPolicyVecEnv` (`rl_inventory.env.coupled_env`) is a Stable-Baselines3 `VecEnv`
+with one slot per world x item x store, so one PPO policy acts for every pair. The slots
+of a world share the warehouse and suppliers, step together and reset together after
+`episode_length` days; `world_metrics` at the end holds cost by component, fill rate per
+store and of the worst store, floor events, orders per pair-week and SNAP vs non-SNAP
+fill rates.
+
+```python
+from stable_baselines3 import PPO
+from stable_baselines3.common.vec_env import VecNormalize
+from rl_inventory.env.coupled_env import SharedPolicyVecEnv
+
+env = VecNormalize(SharedPolicyVecEnv(panel, config, n_worlds=3))  # panel: item x store grid
+PPO("MlpPolicy", env, n_steps=64, seed=config.seed).learn(10_000)
+```
+
+Choices the plan leaves open (rounding, starting stock, record noise, reward scaling,
+how the smoothing band spreads a drop and others) are recorded in
+[docs/design/decisions.md](docs/design/decisions.md).
 
 ## CI/CD
 
@@ -139,7 +167,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.cli` | `rl-inventory` entry point | all |
 | `rl_inventory.data` | M5 download, prepare, validate, sample, train/holdout split | 1.3, 2.2, 4.1 |
 | `rl_inventory.demand` | De-censoring, probabilistic demand model and Gate A | 1.4, 4.1, 8 |
-| `rl_inventory.env` | Simulator: decision cycle, state, action, transitions, reward, scenarios | 2.1 to 2.7, 4.2 |
+| `rl_inventory.env` | Simulator, allocation and smoothing rules, shared-policy VecEnv | 2.1 to 2.7, 3.3, 4.2 |
 | `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |
 | `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |
 | `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |

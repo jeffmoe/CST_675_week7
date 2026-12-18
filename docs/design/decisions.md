@@ -76,7 +76,7 @@ simulator uses 0.
 
 **Why.** Placing an order costs the same whether or not the warehouse fills it. A null
 `K` must not stop the simulator from running before calibration, and 0 is the neutral
-value.
+value. ADR-021 extends this to units shipped by smoothing.
 
 ## ADR-007: Trailing demand features use the simulated demand
 
@@ -202,3 +202,134 @@ retraining.
 
 **Why.** The simulator reads only the demand paths, so every per-day input must be in
 them.
+
+## ADR-016: Allocation works in whole units, by largest remainder
+
+**Context.** Plan 2.4 writes the floors and the proportional split with real numbers;
+shipments are whole units.
+
+**Decision.**
+
+- The warehouse can ship `T = floor(C)` units of an item, with
+  `C = warehouse_fill_rate * sum q` (a 1e-9 tolerance, so 0.95 * 20 is 19).
+- Floors are whole units: `f = min(q, max(0, round(floor * D_hat - IP)))`, rounding
+  halves up (ADR-001). `IP` uses the recorded on-hand, as the order does (ADR-004).
+- The proportional quotas are computed with integers and rounded by the
+  largest-remainder method. Equal remainders go to the pair listed first.
+- When `T >= sum q`, every request ships in full and the spare stock is unused.
+
+**Why.** Shipments for an item add up to exactly `T` and no store gets more than it
+asked for. Integer quotas avoid float error, so a store whose floor fits always gets at
+least its floor. `rl_inventory.env.allocation.allocate_groups`.
+
+## ADR-017: A floor shortfall is an event, not an error
+
+**Decision.** When `T < sum f` the floors are scaled down in proportion and a
+`FloorShortfall(item_id, day, shortfall_units, ...)` is appended to the allocator's
+log. The episode continues; the world's metrics count the events and units.
+
+**Why.** Plan 2.4 says the shortfall is "logged for review". Stopping the simulation
+would hide how often it happens. `rl_inventory.env.allocation.WarehouseAllocator`.
+
+## ADR-018: Lead-time demand is the forecast over today and the next L days
+
+**Context.** The floor uses `D_hat^(L+1)`, forecast demand over the lead time plus one
+day.
+
+**Decision.** `D_hat^(L+1)` is the sum of `mu_hat` over days `t .. t + L`, with `L` the
+episode's base lead time (late deliveries are not added). Past the last simulated day
+the last day's forecast is repeated. Shock multipliers are not included: the forecast
+does not know about an injected shock.
+
+**Why.** The base lead time is the one the store plans for; adding expected lateness
+would raise every floor by a fraction of a day. `InventoryEngine.lead_time_demand`.
+
+## ADR-019: How the smoothing band is enforced
+
+**Context.** Plan 2.4 caps a supplier's rolling 7-day total at +/-25% of the 7 days
+before. It says an excess is scaled down and a drop "is spread out over the following
+week", but not how.
+
+**Decision.**
+
+- Supplier totals count units shipped after smoothing (what the supplier sees).
+- `Q_7d` is today plus the 6 days before; `Q_prev` is the 7 days before those. Only
+  today's units can change.
+- Above the band, today's shipments for the supplier are scaled to
+  `floor((1 + cap) * Q_prev - P6)` units (never below 0), split by largest remainder in
+  proportion to the allocated units.
+- Below the band, the gap `S = (1 - cap) * Q_prev - Q_7d` starts a plan: for the next
+  `window_days` days (today included) the supplier must ship
+  `ceil(remaining / days left)` extra units a day. The extra units go to its
+  store-items in proportion to `mu_hat`, each capped so the pair's inventory position
+  stays at or below `max_days_of_cover * mu_hat` (21 days). Units that do not fit are
+  dropped and counted as `unplaced`; they do not carry over. No new plan starts while
+  one is running. Extra units never push the day above the upper band.
+- The band applies once `warmup_days` (14) days of history exist, and only when
+  `Q_prev > 0`: a supplier with no orders in the previous week would otherwise be
+  stopped for good.
+- `env.smoothing.enabled: false` is the plan's "no cap" stress case. A supplier in
+  `cap_lifted` is not capped; lifting the cap ends its running plan.
+
+**Why.** A fixed plan per drop keeps the spreading from being counted twice as the
+window rolls. Capping at 21 days of cover keeps smoothing inside the action space's
+limit. Proportional to forecast demand sends the extra units where they will sell.
+`rl_inventory.env.smoothing.SupplierSmoother`.
+
+## ADR-020: Smoothing may ship more than a store requested; breaches are logged
+
+**Decision.** The engine accepts a smoothed shipment up to
+`max(allocated, cover limit)`. If smoothing ships a pair less than both its floor and
+its allocation, a `FloorBreach` is logged. Neither rule undoes the other.
+
+**Why.** Plan 2.4 applies smoothing after allocation, so the supplier cap wins over the
+store floor. Logging the breach shows the cost of that order of rules.
+`InventoryEngine._ship`.
+
+## ADR-021: An order is charged when units are requested or shipped
+
+**Context.** ADR-006 charged `K` on days with `q > 0`. Lower-band smoothing can ship
+units to a pair that requested none.
+
+**Decision.** `K` is charged on days with `q > 0` or `shipped > 0`. The
+`warehouse_fill_ratio` feature is allocated / requested units, so it stays in [0, 1].
+
+**Why.** A delivery costs the same whoever triggered it. `InventoryEngine.step`.
+
+## ADR-022: The shared-policy VecEnv
+
+**Decision.**
+
+- `SharedPolicyVecEnv` has `n_worlds * n_items * n_stores` slots, ordered world, item,
+  store. The panel must hold every item at every store once.
+- Each world has its own random stream, spawned from `numpy.random.SeedSequence(seed)`
+  (default `config.seed`). `seed()` takes effect at the next `reset()`.
+- Every world draws its own start date, settings and shock at each reset, and builds a
+  new allocator and smoother, so the smoothing warm-up restarts each episode.
+  `cap_lifted` is kept across episodes.
+- At the end of an episode, every slot of the world has `done=True`,
+  `TimeLimit.truncated=True` and a `terminal_observation`. The terminal observation is
+  the state after the last day, with the last day's calendar inputs
+  (`InventoryEngine.final_observation`). `world_metrics` is on the world's first slot
+  only, so consumers count each world once.
+- `get_attr`, `set_attr` and `env_method` act on the world of each slot; a method runs
+  once per world even when several of its slots are named. `env_is_wrapped` is always
+  False: slots are not gymnasium environments.
+
+**Why.** All slots of a world share the warehouse and the suppliers, so they must step
+and end together. `rl_inventory.env.coupled_env`.
+
+## ADR-023: The floor proxy is checked, not assumed
+
+**Context.** Plan 2.7 uses 90% of forecast lead-time demand as a stand-in for a 90%
+fill rate and asks for a comparison with the realized fill rate.
+
+**Decision.** `rl_inventory.env.metrics.floor_proxy_report` lists each store's realized
+fill rate beside the floor, worst store first. A unit test runs a fixed-seed year
+(base settings, no shocks) with every pair ordering up to `L + 1` days of cover and logs
+the report.
+
+**Why.** On the synthetic test panel that policy realizes about 73% to 75% per store
+against the 90% floor: covering mean lead-time demand ignores demand variance and late
+deliveries. The floor limits what allocation takes away; it does not guarantee a fill
+rate. The gap must be re-measured on M5 data before the proxy is used in reporting.

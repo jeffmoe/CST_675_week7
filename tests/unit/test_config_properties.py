@@ -42,7 +42,12 @@ def _get(tree: dict[str, Any], path: tuple[str, ...]) -> Any:
 def test_override_leaves_always_win(base: dict[str, Any], override: dict[str, Any]) -> None:
     merged = deep_merge(base, override)
     for path in _leaf_paths(override):
-        assert _get(merged, path) == _get(override, path)
+        value = _get(override, path)
+        if value == {}:
+            # An empty mapping merges into a mapping (keeping its keys) or replaces a leaf.
+            assert isinstance(_get(merged, path), dict)
+        else:
+            assert _get(merged, path) == value
 
 
 @pytest.mark.slow

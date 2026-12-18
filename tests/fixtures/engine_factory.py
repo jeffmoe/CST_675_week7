@@ -67,6 +67,7 @@ def inputs(
         cat_id=np.asarray(["FOODS"] * n),
         dept_id=np.asarray(["FOODS_1"] * n),
         supplier_id=np.asarray(["FOODS_1"] * n),
+        item_id=np.asarray([f"FOODS_1_{i // len(STORES):03d}" for i in range(n)]),
         fixed_demand=None if fixed_demand is None else np.atleast_2d(fixed_demand).astype(np.int64),
     )
 
