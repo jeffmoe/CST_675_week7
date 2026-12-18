@@ -67,6 +67,20 @@ CATEGORICAL_COLUMNS = (
 )
 """Columns stored as pandas categoricals (dictionary-encoded in Parquet)."""
 
+M5_STORES = ("CA_1", "CA_2", "CA_3", "CA_4", "TX_1", "TX_2", "TX_3", "WI_1", "WI_2", "WI_3")
+M5_CATEGORIES = ("FOODS", "HOBBIES", "HOUSEHOLD")
+M5_DEPARTMENTS = (
+    "FOODS_1",
+    "FOODS_2",
+    "FOODS_3",
+    "HOBBIES_1",
+    "HOBBIES_2",
+    "HOUSEHOLD_1",
+    "HOUSEHOLD_2",
+)
+M5_EVENT_TYPES = ("Cultural", "National", "Religious", "Sporting")
+"""Vocabularies of the M5 hierarchy and calendar; the observation one-hots use them."""
+
 SERIES_KEYS = ("store_id", "item_id")
 ROW_KEYS = ("store_id", "item_id", "date")
 

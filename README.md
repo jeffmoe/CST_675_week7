@@ -7,9 +7,10 @@ Walmart's M5 sales data is the running example. The design is in
 [docs/design/plan.md](docs/design/plan.md) and the course brief in
 [docs/design/assignment.md](docs/design/assignment.md).
 
-> **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`) and
-> the demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) exist. The
-> simulator, baselines, training and the AWS steps are not implemented yet.
+> **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`), the
+> demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
+> inventory simulator (`rl_inventory.env`) exist. The allocation and smoothing rules,
+> baselines, training and the AWS steps are not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -85,6 +86,44 @@ Each step works on the items of the active sample mode (`--config configs/smoke.
 for the small one). Reports go to `results/demand/`. [docs/demand.md](docs/demand.md)
 describes the method, the outputs and the known limitations.
 
+## Simulator
+
+`rl_inventory.env` simulates the daily cycle of plan Section 2.1 for N store-item pairs
+at once, with numpy. It reads `demand_paths.parquet` as a panel (`panel_from_paths`),
+draws an episode with domain randomization and optional shocks (`draw_scenario`), and
+steps `InventoryEngine` one day at a time. `SingleStoreItemEnv` wraps one pair as a
+gymnasium environment with `Discrete(22)` actions (days of cover).
+
+```python
+import numpy as np
+import pandas as pd
+from rl_inventory.config import load_config
+from rl_inventory.env.engine import EngineInputs, EngineSettings, InventoryEngine
+from rl_inventory.env.observation import build_feature_spec
+from rl_inventory.env.panel import panel_from_paths
+from rl_inventory.env.scenario import draw_scenario, history_days
+
+config = load_config()
+paths = pd.read_parquet("data/processed/demand_paths.parquet")  # rl-inventory demand fit
+panel = panel_from_paths(paths, config.data.split.train_start, config.data.split.train_end)
+rng = np.random.default_rng(config.seed)
+scenario = draw_scenario(panel, config, rng)
+engine = InventoryEngine(
+    EngineInputs.from_panel(panel, scenario, history_days(config)),
+    scenario.params,
+    EngineSettings.from_config(config),
+    build_feature_spec(config),
+    rng,
+)
+while not engine.done:
+    obs = engine.observe()  # (N, features), scaled by mu
+    engine.step(rng.integers(0, 22, panel.n_pairs))
+print(engine.fill_rate(), engine.trace.total_cost.sum())
+```
+
+Choices the plan leaves open (rounding, starting stock, record noise, reward scaling and
+others) are recorded in [docs/design/decisions.md](docs/design/decisions.md).
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -100,7 +139,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.cli` | `rl-inventory` entry point | all |
 | `rl_inventory.data` | M5 download, prepare, validate, sample, train/holdout split | 1.3, 2.2, 4.1 |
 | `rl_inventory.demand` | De-censoring, probabilistic demand model and Gate A | 1.4, 4.1, 8 |
-| `rl_inventory.env` | Simulator: decision cycle, allocation, smoothing, reward | 2.1 to 2.6 |
+| `rl_inventory.env` | Simulator: decision cycle, state, action, transitions, reward, scenarios | 2.1 to 2.7, 4.2 |
 | `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |
 | `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |
 | `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |

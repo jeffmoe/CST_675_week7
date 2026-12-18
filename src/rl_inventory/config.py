@@ -101,8 +101,74 @@ class SmoothingConfig(_Frozen):
     enabled: bool
 
 
+FloatRange = tuple[float, float]
+IntRange = tuple[NonNegativeInt, NonNegativeInt]
+
+
+def _check_range(name: str, bounds: tuple[float, float], low: float, high: float) -> None:
+    lo, hi = bounds
+    if not low <= lo <= hi <= high:
+        msg = f"{name} must satisfy {low} <= low <= high <= {high}, got {list(bounds)}"
+        raise ValueError(msg)
+
+
+class RecordNoiseConfig(_Frozen):
+    """Inventory record errors seen by the observation (plan Section 5, data quality)."""
+
+    enabled: bool
+    probability: float = Field(ge=0, le=1)
+    max_relative_error: float = Field(ge=0, le=1)
+
+
+class ObservationConfig(_Frozen):
+    """State features (plan Section 2.2)."""
+
+    demand_windows: tuple[PositiveInt, ...] = Field(min_length=1)
+    on_time_window_days: PositiveInt
+    scaled_clip: float = Field(gt=0)
+    price_change_clip: float = Field(gt=0)
+
+
+class RandomizationConfig(_Frozen):
+    """Per-episode domain randomization ranges (plan Sections 2.7 and 4.2)."""
+
+    enabled: bool
+    late_rate: FloatRange
+    late_delay_max_days: IntRange
+    warehouse_fill_rate: FloatRange
+    demand_noise: FloatRange
+    holding_rate: FloatRange
+    gross_margin: FloatRange
+
+    @model_validator(mode="after")
+    def _check(self) -> RandomizationConfig:
+        _check_range("randomization.late_rate", self.late_rate, 0.0, 1.0)
+        _check_range("randomization.late_delay_max_days", self.late_delay_max_days, 0, 365)
+        _check_range("randomization.warehouse_fill_rate", self.warehouse_fill_rate, 1e-9, 1.0)
+        _check_range("randomization.demand_noise", self.demand_noise, 0.0, 100.0)
+        _check_range("randomization.holding_rate", self.holding_rate, 0.0, 1.0)
+        _check_range("randomization.gross_margin", self.gross_margin, 1e-9, 1 - 1e-9)
+        return self
+
+
+class ShockConfig(_Frozen):
+    """Injected demand jumps and drops (plan Section 4.2)."""
+
+    probability: float = Field(ge=0, le=1)
+    jump_multiplier: FloatRange
+    drop_multiplier: FloatRange
+    duration_days: IntRange
+
+    @model_validator(mode="after")
+    def _check(self) -> ShockConfig:
+        _check_range("shocks.jump_multiplier", self.jump_multiplier, 1.0, 100.0)
+        _check_range("shocks.drop_multiplier", self.drop_multiplier, 0.0, 1.0)
+        _check_range("shocks.duration_days", self.duration_days, 1, 10_000)
+        return self
+
+
 class EnvConfig(_Frozen):
-    """Simulator and action-space settings (plan Sections 2.1 to 2.5)."""
+    """Simulator and action-space settings (plan Sections 2.1 to 2.5, 4.2 and 5)."""
 
     floor: float = Field(ge=0, le=1, description="Per-store fill-rate floor.")
     floor_report_grid: tuple[float, ...] = Field(min_length=1)
@@ -112,11 +178,19 @@ class EnvConfig(_Frozen):
     lead_time: LeadTimeConfig
     warehouse: WarehouseConfig
     smoothing: SmoothingConfig
+    initial_cover_days: float = Field(ge=0)
+    record_noise: RecordNoiseConfig
+    observation: ObservationConfig
+    randomization: RandomizationConfig
+    shocks: ShockConfig
 
     @model_validator(mode="after")
     def _check_floor_grid(self) -> EnvConfig:
         if any(not 0 <= f <= 1 for f in self.floor_report_grid):
             msg = "floor_report_grid values must lie in [0, 1]"
+            raise ValueError(msg)
+        if self.randomization.late_delay_max_days[0] < self.lead_time.late_delay_min_days:
+            msg = "randomization.late_delay_max_days must not start below late_delay_min_days"
             raise ValueError(msg)
         return self
 
@@ -124,6 +198,12 @@ class EnvConfig(_Frozen):
     def n_actions(self) -> int:
         """Number of discrete days-of-cover choices, ``max_days_of_cover + 1``."""
         return self.max_days_of_cover + 1
+
+    @property
+    def max_lead_time_days(self) -> int:
+        """Longest possible lead time: the in-transit pipeline length and slot count."""
+        delay = max(self.lead_time.late_delay_max_days, self.randomization.late_delay_max_days[1])
+        return self.lead_time.base_days + delay
 
 
 class RLConfig(_Frozen):
