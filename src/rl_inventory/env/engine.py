@@ -16,12 +16,16 @@ Each day follows plan Section 2.1 in this order:
 6. Holding, lost-sales and ordering costs are charged (plan 2.6).
 
 Steps 3 to 6 happen in :meth:`InventoryEngine.step`, which then runs step 1 of the next
-day, so the next :meth:`~InventoryEngine.observe` is ready.
+day, so the next :meth:`~InventoryEngine.observe` is ready. Policies that order in units
+(the baselines of plan 3.4) use :meth:`InventoryEngine.step_quantities` instead of step 3;
+both paths go through the same allocation and smoothing rules.
 
 A shipped order has lead time ``L = base`` days, or with probability ``late_rate``
 ``L = base + d`` with ``d`` uniform on ``{late_delay_min_days, ..., late_delay_max_days}``.
 It arrives at the start of day ``t + L``. In-transit stock is a fixed-length pipeline:
-slot ``j`` holds the units arriving in ``j + 1`` days.
+slot ``j`` holds the units arriving in ``j + 1`` days. ``EngineInputs.fixed_delay`` can
+fix the extra days instead, so several runs see the same lead times (common random
+numbers for tuning).
 
 With record noise on (plan Section 5), the observation and the order rule see a
 recorded on-hand that may differ from the truth; the true on-hand drives sales.
@@ -44,6 +48,7 @@ from rl_inventory.env.costs import DailyCost, UnitCosts, daily_cost, unit_costs
 from rl_inventory.env.observation import DayInputs, FeatureSpec, ObservationBuilder
 from rl_inventory.env.panel import PairPanel
 from rl_inventory.env.scenario import EpisodeParams, Scenario
+from rl_inventory.policies.base import PolicyContext, PolicyError, days_of_cover_quantities
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +186,8 @@ class EngineInputs:
         unit_price: Shape (N,).
         store_id, cat_id, dept_id, supplier_id, item_id: Shape (N,).
         fixed_demand: If given, used instead of sampling, shape (N, T).
+        fixed_delay: If given, the extra lead-time days of an order shipped on each
+            pair-day (0 = on time), used instead of drawing lateness, shape (N, T).
     """
 
     dates: npt.NDArray[np.datetime64]
@@ -199,6 +206,7 @@ class EngineInputs:
     supplier_id: npt.NDArray[np.str_]
     item_id: npt.NDArray[np.str_]
     fixed_demand: IntArray | None = None
+    fixed_delay: IntArray | None = None
 
     @property
     def n_pairs(self) -> int:
@@ -335,6 +343,27 @@ class Counters:
     shortfall_units: int = 0
 
 
+def _check_setup(
+    inputs: EngineInputs, params: EpisodeParams, settings: EngineSettings, spec: FeatureSpec
+) -> None:
+    """Raise :class:`EngineError` if the inputs, settings and spec do not fit together."""
+    if params.base_lead_days + params.late_delay_max_days > settings.n_slots:
+        msg = "the pipeline is shorter than the longest lead time"
+        raise EngineError(msg)
+    if inputs.fixed_delay is not None and (
+        np.any(inputs.fixed_delay < 0)
+        or np.any(params.base_lead_days + inputs.fixed_delay > settings.n_slots)
+    ):
+        msg = "fixed delays must be non-negative and fit the pipeline"
+        raise EngineError(msg)
+    if spec.n_transit_slots != settings.n_slots:
+        msg = "the feature spec and the engine disagree on the number of transit slots"
+        raise EngineError(msg)
+    if inputs.history.shape[1] < max(spec.demand_windows):
+        msg = "history is shorter than the longest demand window"
+        raise EngineError(msg)
+
+
 class InventoryEngine:
     """Simulates N store-item pairs through one episode, one day per :meth:`step`.
 
@@ -362,15 +391,7 @@ class InventoryEngine:
         smooth: SmoothingHook | None = None,
         initial_on_hand: npt.ArrayLike | None = None,
     ) -> None:
-        if params.base_lead_days + params.late_delay_max_days > settings.n_slots:
-            msg = "the pipeline is shorter than the longest lead time"
-            raise EngineError(msg)
-        if spec.n_transit_slots != settings.n_slots:
-            msg = "the feature spec and the engine disagree on the number of transit slots"
-            raise EngineError(msg)
-        if inputs.history.shape[1] < max(spec.demand_windows):
-            msg = "history is shorter than the longest demand window"
-            raise EngineError(msg)
+        _check_setup(inputs, params, settings, spec)
         self.inputs = inputs
         self.params = params
         self.settings = settings
@@ -525,19 +546,34 @@ class InventoryEngine:
         Raises:
             EngineError: If an action is not an integer in ``{0, ..., max_days_of_cover}``.
         """
-        k = np.asarray(actions)
-        n = self.inputs.n_pairs
-        if k.shape != (n,) or not np.issubdtype(k.dtype, np.integer):
-            msg = f"actions must be {n} integers, got shape {k.shape} and dtype {k.dtype}"
-            raise EngineError(msg)
-        if np.any(k < 0) or np.any(k > self.settings.max_days_of_cover):
-            msg = f"actions must lie in 0..{self.settings.max_days_of_cover}"
-            raise EngineError(msg)
-        mu_hat = self.inputs.forecast_mean[:, self.day]
         position = self.recorded_on_hand + self.pipeline.sum(axis=1)
-        q = np.floor(k * mu_hat - position + 0.5)
-        orders: IntArray = np.maximum(q, 0).astype(np.int64)
-        return orders
+        try:
+            return days_of_cover_quantities(
+                actions,
+                self.inputs.forecast_mean[:, self.day],
+                position,
+                self.settings.max_days_of_cover,
+            )
+        except PolicyError as exc:
+            raise EngineError(str(exc)) from exc
+
+    def policy_context(self) -> PolicyContext:
+        """What an ordering policy sees today (a ``PolicyContext``)."""
+        t, last = self.day, self.inputs.n_days - 1
+        days = np.minimum(np.arange(t, t + self.params.base_lead_days + 1), last)
+        return PolicyContext(
+            day=t,
+            inventory_position=self.recorded_on_hand + self.pipeline.sum(axis=1),
+            forecast_mean=self.inputs.forecast_mean[:, t],
+            forecast_window=self.inputs.forecast_mean[:, days],
+            dispersion_window=self.inputs.dispersion[:, days],
+            mu=self.inputs.mu,
+            holding=self.rates.holding,
+            lost_sale=self.rates.lost_sale,
+            fixed_order=self.rates.fixed_order,
+            lead_time_days=self.params.base_lead_days,
+            max_days_of_cover=self.settings.max_days_of_cover,
+        )
 
     def lead_time_demand(self) -> FloatArray:
         """``D_hat^(L+1)``: forecast mean summed over today and the next ``L`` days.
@@ -590,9 +626,14 @@ class InventoryEngine:
         """Put shipped orders in the pipeline with their lead times."""
         p = self.params
         n = len(shipped)
-        late = self.rng.random(n) < p.late_rate
-        delay = self.rng.integers(p.late_delay_min_days, p.late_delay_max_days + 1, n)
-        lead = p.base_lead_days + np.where(late, delay, 0)
+        if self.inputs.fixed_delay is not None:
+            extra = self.inputs.fixed_delay[:, self.day].astype(np.int64)
+            late = extra > 0
+        else:
+            late = self.rng.random(n) < p.late_rate
+            delay = self.rng.integers(p.late_delay_min_days, p.late_delay_max_days + 1, n)
+            extra = np.where(late, delay, 0)
+        lead = p.base_lead_days + extra
         placed = shipped > 0
         rows = np.flatnonzero(placed)
         slots = lead[placed] - 1
@@ -624,8 +665,29 @@ class InventoryEngine:
         if self.done:
             msg = "the episode is over; call reset or build a new engine"
             raise EngineError(msg)
+        return self._run_day(self.order_quantities(actions))
+
+    def step_quantities(self, quantities: npt.ArrayLike) -> StepResult:
+        """Like :meth:`step`, with requested units per pair instead of days of cover.
+
+        The requests pass through the same allocation and smoothing rules.
+
+        Raises:
+            EngineError: If the episode is over or a quantity is not a non-negative integer.
+        """
+        if self.done:
+            msg = "the episode is over; call reset or build a new engine"
+            raise EngineError(msg)
+        q = np.asarray(quantities)
+        n = self.inputs.n_pairs
+        if q.shape != (n,) or not np.issubdtype(q.dtype, np.integer) or np.any(q < 0):
+            msg = f"quantities must be {n} non-negative integers, got shape {q.shape}"
+            raise EngineError(msg)
+        return self._run_day(q.astype(np.int64))
+
+    def _run_day(self, orders: IntArray) -> StepResult:
+        """Steps 4 to 6 for today's requests, then step 1 of tomorrow."""
         t = self.day
-        orders = self.order_quantities(actions)
         allocated, shipped = self._ship(orders)
         self._dispatch(shipped)
         demand = self._demand()

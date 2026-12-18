@@ -12,6 +12,7 @@ costs:                          # Section 2.6 reward terms; Section 2.7 assumpti
   fixed_order_cost: null        # K; placeholder until calibrated (Prompt 6) so a tuned
                                 # (s,S) orders ~2x/week for the median item
   fixed_order_cost_target_orders_per_week: 2.0
+  fixed_order_cost_stress_multipliers: [0.5, 2.0]   # stress runs use 0.5 K and 2 K (2.7)
   days_per_year: 365
 
 env:                            # Sections 2.1 to 2.5
@@ -110,3 +111,25 @@ demand:                         # Sections 1.4, 4.1 and 8 (Gate A); docs/demand.
     ks_max: 0.10                # daily distribution per velocity segment
     snap_uplift_abs_diff_max: 0.05
     snap_categories: [FOODS]    # categories whose SNAP-day uplift is gated
+
+baselines:                      # Section 3.4 baselines, their tuning and K (2.7)
+  results_dir: results/baselines  # params.parquet and simulation reports; never committed
+  calibrated_path: configs/calibrated.yaml  # K written by `baselines calibrate-k`
+  newsvendor_max_ratio: 0.9999  # clip on the critical ratio (m + g) / (m + g + h)
+  tuning:                       # per store-item search on the training window
+    n_years: 3                  # simulated years per candidate, common random numbers
+    horizon_days: 365
+    n_jobs: -1                  # joblib workers; -1 = all cores
+    chunk_slots: 6000           # most candidate x pair slots per task (memory bound)
+    base_stock:                 # grids in days of cover: S = z * mu
+      target_days: {start: 1.0, stop: 21.0, step: 0.5}
+    ss:                         # (s, S) with s < S
+      reorder_days: {start: 0.0, stop: 14.0, step: 1.0}
+      target_days: {start: 1.0, stop: 21.0, step: 1.0}
+    capped_base_stock:          # S and the order cap r = c * mu
+      target_days: {start: 1.0, stop: 21.0, step: 1.0}
+      cap_days: {start: 0.5, stop: 6.0, step: 0.5}
+  calibration:                  # K bisection: tuned (s,S) orders ~2x/week, median item
+    tolerance_orders_per_week: 0.1
+    k_bounds: [0.01, 100.0]     # currency per order; bisected on a log scale
+    max_iterations: 30

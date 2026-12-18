@@ -2,8 +2,9 @@
 
 ``rl-inventory data download | prepare | validate | sample`` run the M5 data pipeline;
 ``rl-inventory decensor``, ``demand fit`` and ``demand gate-a`` build and check the demand
-model. The other subcommands are still stubs: they log that they are not implemented
-and exit with :data:`EXIT_NOT_IMPLEMENTED`.
+model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
+the baseline policies. The other subcommands are still stubs: they log that they are not
+implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
 
 from __future__ import annotations
@@ -26,6 +27,13 @@ from rl_inventory.demand.forecast import ForecastError
 from rl_inventory.demand.gate_a import GateAError
 from rl_inventory.demand.impute import ImputeError
 from rl_inventory.demand.pipeline import DemandPipelineError, run_decensor, run_fit, run_gate_a
+from rl_inventory.env.engine import EngineError
+from rl_inventory.env.scenario import ScenarioError
+from rl_inventory.policies.base import PolicyError
+from rl_inventory.policies.calibrate_k import CalibrationError
+from rl_inventory.policies.pipeline import POLICIES, run_calibrate_k, run_simulate, run_tune
+from rl_inventory.policies.simulate import SimulationError
+from rl_inventory.policies.tuning import TuningError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +47,7 @@ SUBCOMMANDS: dict[str, str] = {
     "data": "Download and prepare the M5 dataset (plan 1.3, 4.1).",
     "decensor": "Flag likely stockouts and estimate the demand they hid (plan 1.4, 4.1).",
     "demand": "Fit the probabilistic demand model and run Gate A (plan 4.1, 8).",
+    "baselines": "Calibrate K, tune and simulate the baseline policies (plan 2.7, 3.4).",
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
     "evaluate": "Compare PPO with the baselines at the validation gate (plan 4.3).",
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
@@ -57,7 +66,17 @@ DEMAND_ACTIONS: dict[str, str] = {
     "gate-a": "Compare simulated with held-out demand; exit 3 if Gate A fails.",
 }
 
-NESTED_ACTIONS: dict[str, dict[str, str]] = {"data": DATA_ACTIONS, "demand": DEMAND_ACTIONS}
+BASELINE_ACTIONS: dict[str, str] = {
+    "calibrate-k": "Bisect the fixed order cost K so tuned (s,S) orders ~2x/week.",
+    "tune": "Tune base-stock, (s,S) and capped base-stock per store-item (cached).",
+    "simulate": "Simulate one baseline over the train or holdout period.",
+}
+
+NESTED_ACTIONS: dict[str, dict[str, str]] = {
+    "data": DATA_ACTIONS,
+    "demand": DEMAND_ACTIONS,
+    "baselines": BASELINE_ACTIONS,
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -95,9 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
             group = subparsers.add_parser(name, help=summary, description=summary)
             actions = group.add_subparsers(dest="action", metavar="ACTION", required=True)
             for action, action_summary in NESTED_ACTIONS[name].items():
-                actions.add_parser(
+                sub = actions.add_parser(
                     action, parents=[common], help=action_summary, description=action_summary
                 )
+                if (name, action) == ("baselines", "simulate"):
+                    sub.add_argument("--policy", required=True, choices=POLICIES)
+                    sub.add_argument("--period", required=True, choices=["train", "holdout"])
             continue
         subparsers.add_parser(name, parents=[common], help=summary, description=summary)
     return parser
@@ -137,22 +159,42 @@ def _demand_gate_a(config: Config) -> int:
     return EXIT_OK if result.passed else EXIT_GATE_FAILED
 
 
-def _ok(handler: Callable[[Config], object]) -> Callable[[Config], int]:
-    def run(config: Config) -> int:
+def _baselines_simulate(config: Config, args: argparse.Namespace) -> int:
+    run_simulate(config, args.policy, args.period)
+    return EXIT_OK
+
+
+Handler = Callable[[Config, argparse.Namespace], int]
+
+
+def _ok(handler: Callable[[Config], object]) -> Handler:
+    def run(config: Config, args: argparse.Namespace) -> int:
+        del args
         handler(config)
         return EXIT_OK
 
     return run
 
 
-HANDLERS: dict[tuple[str, str | None], Callable[[Config], int]] = {
+def _code(handler: Callable[[Config], int]) -> Handler:
+    def run(config: Config, args: argparse.Namespace) -> int:
+        del args
+        return handler(config)
+
+    return run
+
+
+HANDLERS: dict[tuple[str, str | None], Handler] = {
     ("data", "download"): _ok(_data_download),
     ("data", "prepare"): _ok(_data_prepare),
     ("data", "validate"): _ok(_data_validate),
     ("data", "sample"): _ok(_data_sample),
     ("decensor", None): _ok(run_decensor),
     ("demand", "fit"): _ok(run_fit),
-    ("demand", "gate-a"): _demand_gate_a,
+    ("demand", "gate-a"): _code(_demand_gate_a),
+    ("baselines", "calibrate-k"): _ok(run_calibrate_k),
+    ("baselines", "tune"): _ok(run_tune),
+    ("baselines", "simulate"): _baselines_simulate,
 }
 """Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
 
@@ -168,6 +210,12 @@ _HANDLED_ERRORS = (
     ForecastError,
     GateAError,
     DemandPipelineError,
+    TuningError,
+    CalibrationError,
+    SimulationError,
+    ScenarioError,
+    PolicyError,
+    EngineError,
 )
 
 
@@ -177,7 +225,7 @@ def run_command(args: argparse.Namespace) -> int:
     label = args.command if action is None else f"{args.command} {action}"
     try:
         config = load_config(args.config, args.overrides)
-        return HANDLERS[args.command, action](config)
+        return HANDLERS[args.command, action](config, args)
     except _HANDLED_ERRORS as exc:
         logger.error("%s failed: %s", label, exc)
         return EXIT_FAILURE
