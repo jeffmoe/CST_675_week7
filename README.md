@@ -7,9 +7,9 @@ Walmart's M5 sales data is the running example. The design is in
 [docs/design/plan.md](docs/design/plan.md) and the course brief in
 [docs/design/assignment.md](docs/design/assignment.md).
 
-> **Status:** configuration, CLI and the M5 data pipeline (`rl-inventory data ...`)
-> exist. De-censoring, the simulator, baselines, training and the AWS steps are not
-> implemented yet.
+> **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`) and
+> the demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) exist. The
+> simulator, baselines, training and the AWS steps are not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -69,6 +69,22 @@ rl-inventory data sample     # stratified item sample (mode: smoke | sample | fu
 [docs/data.md](docs/data.md) is the data card: source, terms, columns, processing rules
 and assumptions (one supplier per department). Data is never committed.
 
+## Demand model
+
+After `rl-inventory data sample`, three steps turn sales into demand the simulator can
+sample (plan Sections 1.4, 4.1 and 8):
+
+```bash
+rl-inventory decensor        # flag likely stockouts, impute demand; decensor_report.json
+rl-inventory demand fit      # LightGBM Tweedie mean + negative binomial dispersion;
+                             # data/processed/demand_paths.parquet, forecast_metrics.json
+rl-inventory demand gate-a   # simulated vs held-out demand; exits 3 if Gate A fails
+```
+
+Each step works on the items of the active sample mode (`--config configs/smoke.yaml`
+for the small one). Reports go to `results/demand/`. [docs/demand.md](docs/demand.md)
+describes the method, the outputs and the known limitations.
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -83,7 +99,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.config` | Typed config, YAML loading and overrides | 2.3 to 2.7 |
 | `rl_inventory.cli` | `rl-inventory` entry point | all |
 | `rl_inventory.data` | M5 download, prepare, validate, sample, train/holdout split | 1.3, 2.2, 4.1 |
-| `rl_inventory.demand` | De-censoring and probabilistic demand model | 1.4, 4.1 |
+| `rl_inventory.demand` | De-censoring, probabilistic demand model and Gate A | 1.4, 4.1, 8 |
 | `rl_inventory.env` | Simulator: decision cycle, allocation, smoothing, reward | 2.1 to 2.6 |
 | `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |
 | `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |

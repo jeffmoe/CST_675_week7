@@ -137,7 +137,7 @@ Section 2.4) is preserved. The draw is reproducible: it depends only on the data
 | --- | --- | --- |
 | **One supplier per department (`supplier_id = dept_id`, 7 suppliers).** | M5 has no supplier data. The supplier smoothing cap (plan Section 2.4) needs a supplier per item, and a department is the closest grouping in the hierarchy. `prepare` logs this assumption on every run. | `data.supplier_level` (`dept_id`; `cat_id` is the other option) |
 | Lead times are not in the data. | The lead-time distribution is assumed (plan Section 2.7). | `env.lead_time` |
-| There is no stockout flag, so sales understate demand. | Sales are recorded as-is here and de-censored in a later step (plan Sections 1.4 and 4.1). | `data.decensor_p_threshold` |
+| There is no stockout flag, so sales understate demand. | Sales are recorded as-is here and de-censored by `rl-inventory decensor` (plan Sections 1.4 and 4.1; see `docs/demand.md`). | `demand.censoring.p_threshold` |
 | Prices are weekly and apply to every day of the Walmart week. | That is how M5 publishes them. | n/a |
 | Missing price weeks after an item's first sale are forward-filled. | The published data has none, but the count is logged so a different extract cannot hide them. | n/a |
 

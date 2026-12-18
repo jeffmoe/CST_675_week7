@@ -221,12 +221,85 @@ class DataConfig(_Frozen):
         description="Hierarchy level used as the supplier (M5 has no supplier data)."
     )
     sample: SampleConfig
-    decensor_p_threshold: float = Field(gt=0, lt=1)
 
     @property
     def holdout_days(self) -> int:
         """Length of the holdout window in days (365 in the base case)."""
         return self.split.holdout_days
+
+
+class CensoringConfig(_Frozen):
+    """Stockout detection on zero-sales runs (plan Sections 1.4 and 4.1, step 1)."""
+
+    p_threshold: float = Field(gt=0, lt=1, description="Flag a run when exp(-lambda r) < this.")
+    sensitivity_thresholds: tuple[float, ...] = Field(min_length=1)
+    lookback_days: PositiveInt
+    min_history_days: PositiveInt
+    min_rate: float = Field(ge=0, description="Rate below which runs are intermittent.")
+
+    @model_validator(mode="after")
+    def _check(self) -> CensoringConfig:
+        if any(not 0 < p < 1 for p in self.sensitivity_thresholds):
+            msg = "censoring.sensitivity_thresholds values must lie in (0, 1)"
+            raise ValueError(msg)
+        if self.min_history_days > self.lookback_days:
+            msg = "censoring.min_history_days must not exceed lookback_days"
+            raise ValueError(msg)
+        return self
+
+
+class ForecastConfig(_Frozen):
+    """Global LightGBM demand model and its dispersion (plan Section 4.1, step 2)."""
+
+    rolling_windows: tuple[PositiveInt, ...] = Field(min_length=1)
+    tweedie_variance_power: float = Field(gt=1, lt=2)
+    num_boost_round: PositiveInt
+    learning_rate: float = Field(gt=0, le=1)
+    num_leaves: int = Field(ge=2)
+    min_data_in_leaf: PositiveInt
+    feature_fraction: float = Field(gt=0, le=1)
+    lambda_l2: float = Field(ge=0)
+    num_threads: NonNegativeInt
+    dispersion_min: float = Field(ge=0)
+    dispersion_max: float = Field(gt=0)
+    mu_floor: float = Field(gt=0)
+    quantiles: tuple[float, float, float]
+    seasonal_lag_days: PositiveInt
+
+    @model_validator(mode="after")
+    def _check(self) -> ForecastConfig:
+        if self.dispersion_min > self.dispersion_max:
+            msg = "forecast.dispersion_min must not exceed dispersion_max"
+            raise ValueError(msg)
+        low, mid, high = self.quantiles
+        if not 0 < low < mid < high < 1:
+            msg = "forecast.quantiles must be increasing and inside (0, 1)"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        """Lower and upper quantile of the prediction interval (0.1 and 0.9: 80%)."""
+        return self.quantiles[0], self.quantiles[2]
+
+
+class GateAConfig(_Frozen):
+    """Gate A: simulated demand must match held-out de-censored demand (plan Section 8)."""
+
+    n_paths: PositiveInt
+    weekly_mape_max: float = Field(gt=0)
+    ks_max: float = Field(gt=0, le=1)
+    snap_uplift_abs_diff_max: float = Field(gt=0)
+    snap_categories: tuple[str, ...]
+
+
+class DemandConfig(_Frozen):
+    """De-censoring, demand model and Gate A settings (plan Sections 1.4, 4.1, 8)."""
+
+    results_dir: Path
+    censoring: CensoringConfig
+    forecast: ForecastConfig
+    gate_a: GateAConfig
 
 
 class Config(_Frozen):
@@ -237,6 +310,7 @@ class Config(_Frozen):
     env: EnvConfig
     rl: RLConfig
     data: DataConfig
+    demand: DemandConfig
 
 
 def find_base_config(start: Path | None = None) -> Path:

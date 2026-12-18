@@ -128,8 +128,9 @@ plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
-# kaggle ships no type information; rl_inventory.data.download types the part it uses.
-module = ["kaggle", "kaggle.*"]
+# kaggle and scipy ship no type information. rl_inventory.data.download types the part
+# of kaggle it uses; rl_inventory.demand.forecast only calls scipy.stats ppf functions.
+module = ["kaggle", "kaggle.*", "scipy", "scipy.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
