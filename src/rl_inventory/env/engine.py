@@ -7,8 +7,10 @@ Each day follows plan Section 2.1 in this order:
 3. Each action ``k`` in ``{0, ..., 21}`` becomes an order
    ``q = max(0, round(k * mu_hat - IP))`` with ``IP`` = on-hand + in-transit and
    ``mu_hat`` the demand model's mean for the day (plan 2.3).
-4. An allocation hook receives the requested ``q`` and returns the shipped quantities
-   (identity for now; the floor rule of plan 2.4 plugs in here).
+4. An allocation hook receives the requested ``q`` and returns the allocated quantities
+   (identity by default; :class:`~rl_inventory.env.allocation.WarehouseAllocator` applies
+   the floor rule of plan 2.4). A smoothing hook then adjusts them per supplier
+   (:class:`~rl_inventory.env.smoothing.SupplierSmoother`); none by default.
 5. Demand ``D`` is drawn; ``S = min(D, I + A)``, ``U = D - S``, ``I_{t+1} = I + A - S``
    (plan 2.5).
 6. Holding, lost-sales and ordering costs are charged (plan 2.6).
@@ -66,6 +68,12 @@ class AllocationContext:
         store_id: Store of each pair, shape (N,).
         supplier_id: Supplier of each pair, shape (N,).
         warehouse_fill_rate: Share of requests the warehouse can fill this episode.
+        recorded_on_hand: On-hand as the records show it (the order rule's view), (N,).
+        item_id: Item of each pair, shape (N,).
+        lead_time_demand: ``D_hat^(L+1)``, forecast demand over today and the next
+            ``L`` days (``L`` = base lead time), shape (N,) (ADR-018).
+        max_days_of_cover: Largest days-of-cover target; no rule may push a pair's
+            inventory position above ``max_days_of_cover * mu_hat``.
     """
 
     day: int
@@ -75,10 +83,35 @@ class AllocationContext:
     store_id: npt.NDArray[np.str_]
     supplier_id: npt.NDArray[np.str_]
     warehouse_fill_rate: float
+    recorded_on_hand: IntArray
+    item_id: npt.NDArray[np.str_]
+    lead_time_demand: FloatArray
+    max_days_of_cover: int
+
+    @property
+    def position(self) -> IntArray:
+        """Inventory position before today's order: recorded on-hand plus in transit."""
+        ip: IntArray = self.recorded_on_hand + self.pipeline.sum(axis=1)
+        return ip
+
+    @property
+    def cover_limit(self) -> IntArray:
+        """Most units a pair may receive today: ``floor(max_k * mu_hat) - IP``, at least 0."""
+        cap = np.floor(self.max_days_of_cover * self.forecast_mean + 1e-9).astype(np.int64)
+        limit: IntArray = np.maximum(cap - self.position, 0)
+        return limit
 
 
 AllocationHook = Callable[[IntArray, AllocationContext], npt.ArrayLike]
 """Receives the requested orders and returns the shipped quantities, 0 <= shipped <= q."""
+
+
+SmoothingHook = Callable[[IntArray, IntArray, AllocationContext], npt.ArrayLike]
+"""Receives the allocated and requested orders and returns the final shipments.
+
+A smoothing rule may ship less than allocated, or more, up to
+``max(allocated, context.cover_limit)``.
+"""
 
 
 def identity_allocation(requested: IntArray, context: AllocationContext) -> IntArray:
@@ -146,7 +179,7 @@ class EngineInputs:
         history: De-censored demand of the days before the episode, shape (N, H).
         mu: Shape (N,).
         unit_price: Shape (N,).
-        store_id, cat_id, dept_id, supplier_id: Shape (N,).
+        store_id, cat_id, dept_id, supplier_id, item_id: Shape (N,).
         fixed_demand: If given, used instead of sampling, shape (N, T).
     """
 
@@ -164,6 +197,7 @@ class EngineInputs:
     cat_id: npt.NDArray[np.str_]
     dept_id: npt.NDArray[np.str_]
     supplier_id: npt.NDArray[np.str_]
+    item_id: npt.NDArray[np.str_]
     fixed_demand: IntArray | None = None
 
     @property
@@ -215,19 +249,25 @@ class EngineInputs:
             cat_id=panel.cat_id,
             dept_id=panel.dept_id,
             supplier_id=panel.supplier_id,
+            item_id=panel.item_id,
             fixed_demand=fixed,
         )
 
 
 @dataclass
 class Trace:
-    """Per-day, per-pair record of an episode; arrays have shape (T, N)."""
+    """Per-day, per-pair record of an episode; arrays have shape (T, N).
+
+    ``orders`` are the requests ``q``, ``allocated`` what the allocation rule granted and
+    ``shipped`` what left the warehouse after smoothing.
+    """
 
     demand: IntArray
     sales: IntArray
     lost: IntArray
     on_hand: IntArray
     orders: IntArray
+    allocated: IntArray
     shipped: IntArray
     arrivals: IntArray
     holding_cost: FloatArray
@@ -251,6 +291,7 @@ class Trace:
             lost=ints(),
             on_hand=ints(),
             orders=ints(),
+            allocated=ints(),
             shipped=ints(),
             arrivals=ints(),
             holding_cost=floats(),
@@ -271,7 +312,7 @@ class StepResult:
 
     Attributes:
         cost: Cost components per pair.
-        demand, sales, lost, orders, shipped: Per pair, shape (N,).
+        demand, sales, lost, orders, allocated, shipped: Per pair, shape (N,).
         done: Whether the episode has ended.
     """
 
@@ -280,6 +321,7 @@ class StepResult:
     sales: IntArray
     lost: IntArray
     orders: IntArray
+    allocated: IntArray
     shipped: IntArray
     done: bool
 
@@ -303,6 +345,7 @@ class InventoryEngine:
         spec: Observation layout.
         rng: Source of every random draw (lateness, demand, record noise).
         allocate: Allocation hook (step 4); identity by default.
+        smooth: Supplier smoothing hook, run after allocation; none by default.
         initial_on_hand: Starting on-hand per pair; default
             ``round(initial_cover_days * mu)``.
     """
@@ -316,6 +359,7 @@ class InventoryEngine:
         rng: np.random.Generator,
         *,
         allocate: AllocationHook = identity_allocation,
+        smooth: SmoothingHook | None = None,
         initial_on_hand: npt.ArrayLike | None = None,
     ) -> None:
         if params.base_lead_days + params.late_delay_max_days > settings.n_slots:
@@ -333,6 +377,7 @@ class InventoryEngine:
         self.spec = spec
         self.rng = rng
         self.allocate = allocate
+        self.smooth = smooth
         self.rates: UnitCosts = unit_costs(
             inputs.unit_price,
             gross_margin=params.gross_margin,
@@ -433,19 +478,38 @@ class InventoryEngine:
         if self.done:
             msg = "the episode is over; there is no observation"
             raise EngineError(msg)
-        t, h = self.day, self._history_len
+        return self._build(self.day, self.recorded_on_hand)
+
+    def final_observation(self) -> npt.NDArray[np.float32]:
+        """Observation of the state the episode ends in, shape (N, spec.size).
+
+        Stock and demand features are those after the last day; calendar inputs repeat
+        the last simulated day, since the episode has no next day (ADR-022).
+
+        Raises:
+            EngineError: If the episode is not over.
+        """
+        if not self.done:
+            msg = "the episode is still running; use observe()"
+            raise EngineError(msg)
+        return self._build(self.inputs.n_days, self._record(self.on_hand))
+
+    def _build(self, t: int, recorded: IntArray) -> npt.NDArray[np.float32]:
+        """Observation with demand history up to day ``t`` (exclusive)."""
+        h = self._history_len
         window = max(self.spec.demand_windows)
         recent = self._demand_buffer[:, h + t - window : h + t]
+        c = min(t, self.inputs.n_days - 1)
         return self.builder.build(
             DayInputs(
-                on_hand=self.recorded_on_hand,
+                on_hand=recorded,
                 pipeline=self.pipeline,
                 recent_demand=recent,
-                weekday=int(self._weekday[t]),
-                month=int(self._month[t]),
-                events=self.inputs.events[t],
-                snap=self.inputs.snap[:, t],
-                price_change=self.inputs.price_change[:, t],
+                weekday=int(self._weekday[c]),
+                month=int(self._month[c]),
+                events=self.inputs.events[c],
+                snap=self.inputs.snap[:, c],
+                price_change=self.inputs.price_change[:, c],
                 lead_time_mean=self.params.lead_time_mean,
                 lead_time_std=self.params.lead_time_std,
                 on_time_rate=self.on_time_rate(),
@@ -475,9 +539,19 @@ class InventoryEngine:
         orders: IntArray = np.maximum(q, 0).astype(np.int64)
         return orders
 
-    def _ship(self, orders: IntArray) -> IntArray:
-        """Step 4: the allocation hook, checked."""
-        context = AllocationContext(
+    def lead_time_demand(self) -> FloatArray:
+        """``D_hat^(L+1)``: forecast mean summed over today and the next ``L`` days.
+
+        Past the last simulated day the last day's forecast is repeated (ADR-018).
+        """
+        t, last = self.day, self.inputs.n_days - 1
+        days = np.minimum(np.arange(t, t + self.params.base_lead_days + 1), last)
+        total: FloatArray = self.inputs.forecast_mean[:, days].sum(axis=1)
+        return total
+
+    def context(self) -> AllocationContext:
+        """What the allocation and smoothing rules see today."""
+        return AllocationContext(
             day=self.day,
             on_hand=self.on_hand.copy(),
             pipeline=self.pipeline.copy(),
@@ -485,12 +559,32 @@ class InventoryEngine:
             store_id=self.inputs.store_id,
             supplier_id=self.inputs.supplier_id,
             warehouse_fill_rate=self.params.warehouse_fill_rate,
+            recorded_on_hand=self.recorded_on_hand.copy(),
+            item_id=self.inputs.item_id,
+            lead_time_demand=self.lead_time_demand(),
+            max_days_of_cover=self.settings.max_days_of_cover,
         )
-        shipped = np.asarray(self.allocate(orders.copy(), context))
-        if shipped.shape != orders.shape or np.any(shipped < 0) or np.any(shipped > orders):
+
+    def _ship(self, orders: IntArray) -> tuple[IntArray, IntArray]:
+        """Step 4: the allocation hook, then the smoothing hook, both checked.
+
+        Returns:
+            Allocated and shipped units per pair.
+        """
+        context = self.context()
+        allocated = np.asarray(self.allocate(orders.copy(), context))
+        if allocated.shape != orders.shape or np.any(allocated < 0) or np.any(allocated > orders):
             msg = "allocation must return 0 <= shipped <= requested for every pair"
             raise EngineError(msg)
-        return shipped.astype(np.int64)
+        allocated = allocated.astype(np.int64)
+        if self.smooth is None:
+            return allocated, allocated.copy()
+        shipped = np.asarray(self.smooth(allocated.copy(), orders.copy(), context))
+        ceiling = np.maximum(allocated, context.cover_limit)
+        if shipped.shape != orders.shape or np.any(shipped < 0) or np.any(shipped > ceiling):
+            msg = "smoothing must return 0 <= shipped <= max(allocated, cover limit) for every pair"
+            raise EngineError(msg)
+        return allocated, shipped.astype(np.int64)
 
     def _dispatch(self, shipped: IntArray) -> None:
         """Put shipped orders in the pipeline with their lead times."""
@@ -532,24 +626,26 @@ class InventoryEngine:
             raise EngineError(msg)
         t = self.day
         orders = self.order_quantities(actions)
-        shipped = self._ship(orders)
+        allocated, shipped = self._ship(orders)
         self._dispatch(shipped)
         demand = self._demand()
         sales = np.minimum(demand, self.on_hand)
         lost = demand - sales
         on_hand_end = self.on_hand - sales
-        cost = daily_cost(on_hand_end, lost, orders, self.rates)
+        # An order is placed when the store requests units or smoothing ships some (ADR-021).
+        cost = daily_cost(on_hand_end, lost, np.maximum(orders, shipped), self.rates)
 
         tr = self.trace
         tr.demand[t], tr.sales[t], tr.lost[t] = demand, sales, lost
         tr.on_hand[t], tr.orders[t], tr.shipped[t] = on_hand_end, orders, shipped
+        tr.allocated[t] = allocated
         tr.holding_cost[t] = cost.holding
         tr.lost_sales_cost[t] = cost.lost_sales
         tr.ordering_cost[t] = cost.ordering
         self._demand_buffer[:, self._history_len + t] = demand
         requested = int(orders.sum())
-        self.last_fill_ratio = float(shipped.sum()) / requested if requested else 1.0
-        self.counters.shortfall_units += requested - int(shipped.sum())
+        self.last_fill_ratio = float(allocated.sum()) / requested if requested else 1.0
+        self.counters.shortfall_units += max(requested - int(shipped.sum()), 0)
 
         self.on_hand = on_hand_end
         self.day += 1
@@ -561,6 +657,7 @@ class InventoryEngine:
             sales=sales,
             lost=lost,
             orders=orders,
+            allocated=allocated,
             shipped=shipped,
             done=self.done,
         )

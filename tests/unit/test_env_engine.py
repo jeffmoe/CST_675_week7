@@ -245,6 +245,50 @@ def test_bad_allocation_rejected() -> None:
         eng.step(np.array([3]))
 
 
+def test_context_carries_what_the_fixed_rules_need() -> None:
+    mean = np.tile(np.arange(1.0, 7.0), (6, 1))  # forecast 1, 2, ..., 6 over 6 days
+    eng = ef.engine(ef.inputs(mean), initial_on_hand=4)
+    eng.pipeline[0, 1] = 3
+    ctx = eng.context()
+    assert ctx.item_id.tolist() == ["FOODS_1_000"] * 3 + ["FOODS_1_001"] * 3
+    assert ctx.max_days_of_cover == 21
+    # L = 2: today plus the next two days, 1 + 2 + 3.
+    assert ctx.lead_time_demand.tolist() == [6.0] * 6
+    assert ctx.position.tolist() == [7, 4, 4, 4, 4, 4]
+    assert ctx.cover_limit.tolist() == [14, 17, 17, 17, 17, 17]  # 21 * 1 - IP
+    np.testing.assert_array_equal(ctx.recorded_on_hand, eng.recorded_on_hand)
+
+
+def test_lead_time_demand_repeats_the_last_day_at_the_end() -> None:
+    mean = np.tile(np.arange(1.0, 6.0), (1, 1))  # 1..5
+    eng = ef.engine(ef.inputs(mean))
+    for _ in range(4):
+        eng.step(np.array([0]))
+    assert eng.lead_time_demand().tolist() == [15.0]  # day 4: 5 + 5 + 5
+
+
+def test_final_observation_only_at_the_end() -> None:
+    eng = ef.engine(ef.inputs(np.full((2, 3), 2.0), fixed_demand=np.full((2, 3), 2)))
+    with pytest.raises(EngineError, match="still running"):
+        eng.final_observation()
+    last = None
+    while not eng.done:
+        last = eng.observe()
+        eng.step(np.array([4, 4]))
+    final = eng.final_observation()
+    assert final.shape == last.shape  # type: ignore[union-attr]
+    on_hand = eng.spec.index("on_hand")
+    assert final[0, on_hand] == pytest.approx(eng.on_hand[0] / eng.inputs.mu[0])
+    assert not np.array_equal(final, last)
+
+
+def test_no_smoothing_ships_the_allocation() -> None:
+    eng = ef.engine(ef.inputs(np.full((2, 3), 2.0)), initial_on_hand=0)
+    result = eng.step(np.array([3, 3]))
+    np.testing.assert_array_equal(result.allocated, result.shipped)
+    np.testing.assert_array_equal(eng.trace.allocated[0], eng.trace.shipped[0])
+
+
 def test_on_time_rate_reflects_late_arrivals() -> None:
     n = 400
     eng = ef.engine(

@@ -99,6 +99,16 @@ class SmoothingConfig(_Frozen):
     cap: float = Field(ge=0, description="Max relative change in a rolling order total.")
     window_days: PositiveInt
     enabled: bool
+    warmup_days: PositiveInt = Field(description="Days of order history before the cap applies.")
+
+    @model_validator(mode="after")
+    def _check_warmup(self) -> SmoothingConfig:
+        # The band compares today's window with the one before, so it needs
+        # 2 * window_days - 1 earlier days.
+        if self.warmup_days < 2 * self.window_days - 1:
+            msg = "smoothing.warmup_days must be at least 2 * window_days - 1"
+            raise ValueError(msg)
+        return self
 
 
 FloatRange = tuple[float, float]

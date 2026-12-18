@@ -63,6 +63,7 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
     assert cfg.env.smoothing.cap == 0.25
     assert cfg.env.smoothing.window_days == 7
     assert cfg.env.smoothing.enabled is True
+    assert cfg.env.smoothing.warmup_days == 14
     assert cfg.env.max_days_of_cover == 21
     assert cfg.env.n_actions == 22
     assert cfg.rl.gamma == 0.99

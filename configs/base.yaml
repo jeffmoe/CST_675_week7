@@ -30,7 +30,8 @@ env:                            # Sections 2.1 to 2.5
   smoothing:
     cap: 0.25                   # max +/- change in a supplier's rolling order total (2.4)
     window_days: 7
-    enabled: true
+    enabled: true               # false = no cap (the plan's stress case)
+    warmup_days: 14             # no cap until 14 days of order history exist
   initial_cover_days: 7         # starting on-hand = round(7 * mu); pipeline empty (ADR-003)
   record_noise:                 # inventory record errors (Section 5, data quality)
     enabled: false              # the observation sees noisy on-hand; dynamics use the truth
