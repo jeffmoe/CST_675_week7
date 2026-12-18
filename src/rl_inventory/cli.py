@@ -3,8 +3,9 @@
 ``rl-inventory data download | prepare | validate | sample`` run the M5 data pipeline;
 ``rl-inventory decensor``, ``demand fit`` and ``demand gate-a`` build and check the demand
 model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
-the baseline policies. The other subcommands are still stubs: they log that they are not
-implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
+the baseline policies; ``rl-inventory train`` trains the shared policy and
+``rl-inventory plot-training`` draws its curves. The other subcommands are still
+stubs: they log that they are not implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from rl_inventory.policies.calibrate_k import CalibrationError
 from rl_inventory.policies.pipeline import POLICIES, run_calibrate_k, run_simulate, run_tune
 from rl_inventory.policies.simulate import SimulationError
 from rl_inventory.policies.tuning import TuningError
+from rl_inventory.training.plots import PlotError, find_history, plot_reward_history
+from rl_inventory.training.train import RunPaths, TrainArgs, TrainingError, train
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,7 @@ SUBCOMMANDS: dict[str, str] = {
     "demand": "Fit the probabilistic demand model and run Gate A (plan 4.1, 8).",
     "baselines": "Calibrate K, tune and simulate the baseline policies (plan 2.7, 3.4).",
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
+    "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Compare PPO with the baselines at the validation gate (plan 4.3).",
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
     "teardown": "Delete SageMaker endpoints and other billable AWS resources.",
@@ -121,7 +125,13 @@ def build_parser() -> argparse.ArgumentParser:
                     sub.add_argument("--policy", required=True, choices=POLICIES)
                     sub.add_argument("--period", required=True, choices=["train", "holdout"])
             continue
-        subparsers.add_parser(name, parents=[common], help=summary, description=summary)
+        sub = subparsers.add_parser(name, parents=[common], help=summary, description=summary)
+        if name == "train":
+            for flag in ("--data-dir", "--model-dir", "--output-dir", "--checkpoint-dir"):
+                sub.add_argument(flag, type=Path, default=None, help="default: from the config")
+        if name == "plot-training":
+            sub.add_argument("run_dir", type=Path, help="run folder with reward_history.csv")
+            sub.add_argument("--out", type=Path, default=None, help="default: figures_dir")
     return parser
 
 
@@ -157,6 +167,28 @@ def _data_sample(config: Config) -> None:
 def _demand_gate_a(config: Config) -> int:
     result = run_gate_a(config)
     return EXIT_OK if result.passed else EXIT_GATE_FAILED
+
+
+def _train(config: Config, args: argparse.Namespace) -> int:
+    config.require_training()
+    train_args = TrainArgs(
+        config_path=None,
+        overrides=(),
+        data_dir=args.data_dir,
+        model_dir=args.model_dir,
+        output_dir=args.output_dir,
+        checkpoint_dir=args.checkpoint_dir,
+    )
+    train(config, RunPaths.resolve(config, train_args))
+    return EXIT_OK
+
+
+def _plot_training(config: Config, args: argparse.Namespace) -> int:
+    t = config.training
+    out = args.out or (t.figures_dir if t is not None else Path("results") / "figures")
+    window = t.plot_rolling_window if t is not None else 10
+    plot_reward_history(find_history(args.run_dir), out, window=window)
+    return EXIT_OK
 
 
 def _baselines_simulate(config: Config, args: argparse.Namespace) -> int:
@@ -195,6 +227,8 @@ HANDLERS: dict[tuple[str, str | None], Handler] = {
     ("baselines", "calibrate-k"): _ok(run_calibrate_k),
     ("baselines", "tune"): _ok(run_tune),
     ("baselines", "simulate"): _baselines_simulate,
+    ("train", None): _train,
+    ("plot-training", None): _plot_training,
 }
 """Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
 
@@ -216,6 +250,8 @@ _HANDLED_ERRORS = (
     ScenarioError,
     PolicyError,
     EngineError,
+    TrainingError,
+    PlotError,
 )
 
 

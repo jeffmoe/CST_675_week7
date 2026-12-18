@@ -443,3 +443,64 @@ model, with allocation and smoothing on. The metrics are those of
 
 **Why.** It is the smallest run that reports what the validation gate (plan 4.3) will
 compare; the evaluation module will add paired runs and stress scenarios.
+
+## ADR-030: Training settings live in an optional `training` section
+
+**Decision.** `Config.training` is `None` in `configs/base.yaml`; `configs/ppo.yaml` and
+`configs/smoke.yaml` each carry a full `training:` section, and `rl-inventory train`
+refuses to run without one. The discount factor stays in `rl.gamma` and is shared by
+PPO and DQN.
+
+**Why.** Only one `--config` override file is supported, so the smoke run cannot layer
+on top of `ppo.yaml`; a complete section per file keeps each run readable on its own.
+Gamma is part of the objective (plan 2.6), not of the algorithm.
+
+## ADR-031: Validation slice and best-model rule
+
+**Decision.** Training ends `evaluation.validation_days` before `data.split.train_end`;
+those days are the validation slice, run as one world of every item in the base case
+(no randomization, no shocks, fixed start). `mu` and prices come from the shortened
+window. A validation result becomes `best_model.zip` when its mean raw cost is lower
+than the best so far and its fill rate is at least the best fill rate minus
+`evaluation.fill_rate_tolerance` (0); the first result is always kept.
+
+**Why.** The holdout year is reserved for the plan 4.3 gate, so model selection must
+not see it, and a policy that buys a lower cost with a lower fill rate should not be
+picked by the selection step any more than by the gate.
+
+## ADR-032: Items per world
+
+**Decision.** `training.world.items_per_world` items are drawn without replacement,
+with the world's generator, at each world-episode start and run at every store.
+
+**Why.** All 3,049 M5 items x 10 stores would not fit one VecEnv; a fixed draw size
+keeps the slot count constant (Stable-Baselines3 needs that) while training sees every
+item over time. A world keeps all stores, so the warehouse and supplier coupling of
+plan 2.4 holds within it.
+
+## ADR-033: Checkpoints are complete only with their marker
+
+**Decision.** A checkpoint is the model, the `VecNormalize` statistics, the DQN replay
+buffer and a copy of the output CSVs, with a `COMPLETE` file written last via
+`os.replace`. Resume takes the newest complete one, restores the CSVs from it (dropping
+rows logged after it) and continues the timestep count. Pruning deletes the marker
+first.
+
+**Why.** A managed spot interruption can stop the job mid-save. Renaming a staging
+folder was the first design, but on Windows a fresh folder can be locked by a scanner
+and the rename fails; replacing one small file is reliable on both platforms.
+
+## ADR-034: Learning-sanity test measures the share of the gap closed
+
+**Decision.** The slow test trains on constant, deterministic demand (lead time 2, no
+warehouse cap, no smoothing, K = 0) and requires PPO to close at least 70% of the cost
+gap between a uniformly random k and the tuned base-stock (the cheapest constant k,
+which equals base-stock when the forecast equals mu). It deviates from the smoke
+settings with 100-day episodes, `ent_coef` 0.001, 10 epochs and 230,400 timesteps.
+
+**Why.** With deterministic demand the optimum holds almost nothing, so any cost ratio
+to it is meaningless (k = 4 already costs 5x k = 3). The smoke settings with 28-day
+episodes drift to k = 21: once the inventory position is above the target a lower k
+orders nothing, so over-stocking is sticky and only shows up as small delayed holding,
+while the entropy bonus keeps drawing high k. Measured: PPO 20.3, random 88.0,
+base-stock 1.4 (78% of the gap); PPO settles at k = 6. See `docs/training.md`.

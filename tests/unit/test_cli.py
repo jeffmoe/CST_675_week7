@@ -30,11 +30,12 @@ EXPECTED = [
     "demand",
     "baselines",
     "train",
+    "plot-training",
     "evaluate",
     "deploy",
     "teardown",
 ]
-STUBS = ["train", "evaluate", "deploy", "teardown"]
+STUBS = ["evaluate", "deploy", "teardown"]
 ACTIONS = ["download", "prepare", "validate", "sample"]
 
 
@@ -100,7 +101,7 @@ def test_overrides_are_collected() -> None:
 
 def test_console_script_module_entry() -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "rl_inventory.cli", "train"],
+        [sys.executable, "-m", "rl_inventory.cli", "evaluate"],
         capture_output=True,
         text=True,
         check=False,

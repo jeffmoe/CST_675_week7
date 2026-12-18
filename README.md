@@ -10,8 +10,9 @@ Walmart's M5 sales data is the running example. The design is in
 > **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`), the
 > demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
 > inventory simulator with its allocation and smoothing rules and a shared-policy
-> `VecEnv` (`rl_inventory.env`) and the baseline policies (`rl-inventory baselines ...`)
-> exist. Training, evaluation and the AWS steps are not implemented yet.
+> `VecEnv` (`rl_inventory.env`), the baseline policies (`rl-inventory baselines ...`) and
+> PPO training (`rl-inventory train`) exist. Evaluation and the AWS steps are not
+> implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -173,6 +174,24 @@ under a hash of the config and the demand paths. `tune` and `simulate` read K fr
 synthetic panel (9 items x 10 stores), calibrate-k and tune together took about
 30 seconds on a laptop.
 
+## Training
+
+`rl-inventory train` trains one PPO policy for every store-item pair (plan 3.3, 4.2).
+`python -m rl_inventory.training.train` is the same run as a SageMaker entry point.
+
+```bash
+rl-inventory train --config configs/smoke.yaml   # tiny run, about 10 s on CPU
+rl-inventory train --config configs/ppo.yaml --set training.ppo.ent_coef=0.005
+rl-inventory plot-training results/training      # -> results/figures/*.png
+```
+
+A run writes `model.zip`, `vecnormalize.pkl`, `best_model.zip`, `feature_spec.json`,
+the resolved config and `run_info.json` (with the git SHA), plus `reward_history.csv`,
+TensorBoard logs and one `METRIC ...` line per episode for CloudWatch. It resumes from
+its newest checkpoint. Settings, the mapping from the brief's `learning_rate 0.01`,
+`gamma 0.95` and `epsilon 1.0`, the metric regexes and the local results are in
+[docs/training.md](docs/training.md).
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -190,7 +209,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.demand` | De-censoring, probabilistic demand model and Gate A | 1.4, 4.1, 8 |
 | `rl_inventory.env` | Simulator, allocation and smoothing rules, shared-policy VecEnv | 2.1 to 2.7, 3.3, 4.2 |
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
-| `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |
+| `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |
 | `rl_inventory.aws` | SageMaker training, deployment, teardown | assignment Steps 1 to 3 |
 
