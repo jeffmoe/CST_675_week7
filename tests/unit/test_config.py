@@ -72,7 +72,12 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
     assert cfg.data.holdout_days == 365
     assert cfg.data.split.holdout_start.isoformat() == "2015-05-24"
     assert cfg.data.split.holdout_end.isoformat() == "2016-05-22"
-    assert cfg.data.decensor_p_threshold == 0.01
+    assert cfg.demand.censoring.p_threshold == 0.01
+    assert cfg.demand.censoring.sensitivity_thresholds == (0.005, 0.01, 0.05)
+    assert cfg.demand.censoring.lookback_days == 28
+    assert cfg.demand.forecast.rolling_windows == (7, 28)
+    assert cfg.demand.forecast.interval == (0.1, 0.9)
+    assert cfg.demand.gate_a.snap_categories == ("FOODS",)
 
     # Sections 1.3, 2.2 (data pipeline)
     assert cfg.data.kaggle.competition == "m5-forecasting-accuracy"
@@ -142,7 +147,27 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
         "data.sample.seed=-1",
         "data.sample.velocity_thresholds=[2, 1]",
         "data.sample.velocity_thresholds=[-1, 1]",
-        "data.decensor_p_threshold=1",
+        "demand.censoring.p_threshold=1",
+        "demand.censoring.p_threshold=0",
+        "demand.censoring.sensitivity_thresholds=[0.01, 1.5]",
+        "demand.censoring.sensitivity_thresholds=[]",
+        "demand.censoring.lookback_days=0",
+        "demand.censoring.min_history_days=40",
+        "demand.censoring.min_rate=-1",
+        "demand.forecast.rolling_windows=[]",
+        "demand.forecast.tweedie_variance_power=2",
+        "demand.forecast.num_boost_round=0",
+        "demand.forecast.learning_rate=0",
+        "demand.forecast.num_leaves=1",
+        "demand.forecast.feature_fraction=1.5",
+        "demand.forecast.dispersion_min=20",
+        "demand.forecast.mu_floor=0",
+        "demand.forecast.quantiles=[0.9, 0.5, 0.1]",
+        "demand.forecast.quantiles=[0, 0.5, 0.9]",
+        "demand.gate_a.n_paths=0",
+        "demand.gate_a.ks_max=1.5",
+        "demand.gate_a.weekly_mape_max=0",
+        "data.decensor_p_threshold=0.01",
         "seed=-1",
         "env.unknown_key=1",
         "env.floor=high",

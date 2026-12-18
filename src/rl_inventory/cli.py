@@ -1,8 +1,9 @@
 """Command-line entry point, ``rl-inventory``.
 
-``rl-inventory data download | prepare | validate | sample`` run the M5 data pipeline.
-The other subcommands are still stubs: they log that they are not implemented and
-exit with :data:`EXIT_NOT_IMPLEMENTED`.
+``rl-inventory data download | prepare | validate | sample`` run the M5 data pipeline;
+``rl-inventory decensor``, ``demand fit`` and ``demand gate-a`` build and check the demand
+model. The other subcommands are still stubs: they log that they are not implemented
+and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
 
 from __future__ import annotations
@@ -20,16 +21,24 @@ from rl_inventory.data.download import DownloadError, download_m5
 from rl_inventory.data.prepare import PrepareError, prepare
 from rl_inventory.data.sample import SampleError, run_sample
 from rl_inventory.data.validate import DataValidationError, validate_processed
+from rl_inventory.demand.censoring import CensoringError
+from rl_inventory.demand.forecast import ForecastError
+from rl_inventory.demand.gate_a import GateAError
+from rl_inventory.demand.impute import ImputeError
+from rl_inventory.demand.pipeline import DemandPipelineError, run_decensor, run_fit, run_gate_a
 
 logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_NOT_IMPLEMENTED = 2
+EXIT_GATE_FAILED = 3
+"""``demand gate-a`` ran but the simulator did not match the held-out year."""
 
 SUBCOMMANDS: dict[str, str] = {
     "data": "Download and prepare the M5 dataset (plan 1.3, 4.1).",
-    "decensor": "Estimate demand hidden by stockouts (plan 1.4, 4.1).",
+    "decensor": "Flag likely stockouts and estimate the demand they hid (plan 1.4, 4.1).",
+    "demand": "Fit the probabilistic demand model and run Gate A (plan 4.1, 8).",
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
     "evaluate": "Compare PPO with the baselines at the validation gate (plan 4.3).",
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
@@ -42,6 +51,13 @@ DATA_ACTIONS: dict[str, str] = {
     "validate": "Check the processed table's schema and invariants.",
     "sample": "Segment items by velocity and draw the stratified sample.",
 }
+
+DEMAND_ACTIONS: dict[str, str] = {
+    "fit": "Fit the LightGBM demand model, export demand paths and holdout metrics.",
+    "gate-a": "Compare simulated with held-out demand; exit 3 if Gate A fails.",
+}
+
+NESTED_ACTIONS: dict[str, dict[str, str]] = {"data": DATA_ACTIONS, "demand": DEMAND_ACTIONS}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,10 +91,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     for name, summary in SUBCOMMANDS.items():
-        if name == "data":
-            data = subparsers.add_parser(name, help=summary, description=summary)
-            actions = data.add_subparsers(dest="action", metavar="ACTION", required=True)
-            for action, action_summary in DATA_ACTIONS.items():
+        if name in NESTED_ACTIONS:
+            group = subparsers.add_parser(name, help=summary, description=summary)
+            actions = group.add_subparsers(dest="action", metavar="ACTION", required=True)
+            for action, action_summary in NESTED_ACTIONS[name].items():
                 actions.add_parser(
                     action, parents=[common], help=action_summary, description=action_summary
                 )
@@ -116,32 +132,55 @@ def _data_sample(config: Config) -> None:
     run_sample(config.data)
 
 
-DATA_HANDLERS: dict[str, Callable[[Config], None]] = {
-    "download": _data_download,
-    "prepare": _data_prepare,
-    "validate": _data_validate,
-    "sample": _data_sample,
-}
+def _demand_gate_a(config: Config) -> int:
+    result = run_gate_a(config)
+    return EXIT_OK if result.passed else EXIT_GATE_FAILED
 
-_DATA_ERRORS = (
+
+def _ok(handler: Callable[[Config], object]) -> Callable[[Config], int]:
+    def run(config: Config) -> int:
+        handler(config)
+        return EXIT_OK
+
+    return run
+
+
+HANDLERS: dict[tuple[str, str | None], Callable[[Config], int]] = {
+    ("data", "download"): _ok(_data_download),
+    ("data", "prepare"): _ok(_data_prepare),
+    ("data", "validate"): _ok(_data_validate),
+    ("data", "sample"): _ok(_data_sample),
+    ("decensor", None): _ok(run_decensor),
+    ("demand", "fit"): _ok(run_fit),
+    ("demand", "gate-a"): _demand_gate_a,
+}
+"""Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
+
+_HANDLED_ERRORS = (
     ConfigError,
     ValidationError,
     DownloadError,
     PrepareError,
     DataValidationError,
     SampleError,
+    CensoringError,
+    ImputeError,
+    ForecastError,
+    GateAError,
+    DemandPipelineError,
 )
 
 
-def run_data(args: argparse.Namespace) -> int:
-    """Load the config and run one ``data`` action; errors are logged, not raised."""
+def run_command(args: argparse.Namespace) -> int:
+    """Load the config and run one implemented command; errors are logged, not raised."""
+    action: str | None = getattr(args, "action", None)
+    label = args.command if action is None else f"{args.command} {action}"
     try:
         config = load_config(args.config, args.overrides)
-        DATA_HANDLERS[args.action](config)
-    except _DATA_ERRORS as exc:
-        logger.error("data %s failed: %s", args.action, exc)
+        return HANDLERS[args.command, action](config)
+    except _HANDLED_ERRORS as exc:
+        logger.error("%s failed: %s", label, exc)
         return EXIT_FAILURE
-    return EXIT_OK
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -150,8 +189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(
         level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    if args.command == "data":
-        return run_data(args)
+    if (args.command, getattr(args, "action", None)) in HANDLERS:
+        return run_command(args)
     logger.error("'%s' is not implemented yet", args.command)
     return EXIT_NOT_IMPLEMENTED
 

@@ -34,6 +34,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   item sample by category x segment (`smoke`, `sample` and `full` modes); and a
   date-based train/holdout split.
 - `docs/data.md` data card and an M5-shaped test fixture (`tests/fixtures/m5_factory.py`).
+- Demand model in `rl_inventory.demand`, run with `rl-inventory decensor`,
+  `rl-inventory demand fit` and `rl-inventory demand gate-a`: stockout detection on
+  zero-sales runs (`exp(-lambda * r) < p_threshold`), imputation from the same item at
+  comparable stores with a threshold sensitivity report; a global LightGBM Tweedie
+  model with per-series negative binomial dispersion, `sample_demand`, exported
+  `demand_paths.parquet` and holdout metrics against a seasonal-naive baseline; and
+  Gate A (weekly MAPE by category, KS per velocity segment, SNAP-day uplift), which
+  exits 3 on failure.
+- `docs/demand.md` method card and a synthetic demand fixture with planted stockouts
+  (`tests/fixtures/demand_factory.py`).
 
 ### Changed
 
@@ -41,6 +51,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   2011-01-29 to 2015-05-23, holdout 2015-05-24 to 2016-05-22); `holdout_days` remains
   as a derived property. New `data` settings: `raw_dir`, `processed_dir`, `kaggle`,
   `price_change_window_weeks`, `supplier_level` and `sample`.
+- `data.decensor_p_threshold` moves to `demand.censoring.p_threshold`, in a new
+  `demand` config section (`results_dir`, `censoring`, `forecast`, `gate_a`).
 - The coverage gate and `mypy --strict` now also cover the Python scripts under
   `scripts/`.
 - The build backend is pinned to `hatchling<1.32`, so `twine check` can validate the
