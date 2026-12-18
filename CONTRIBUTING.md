@@ -16,9 +16,11 @@
    | `exp/` | Experiments and sensitivity runs |
 
 3. Run `make check` (and `make test-slow` if you touched anything they cover) before
-   pushing.
+   pushing. `make ci-local` runs everything CI runs, and `make hygiene` scans your
+   branch's commits.
 4. Open a pull request against `main` using the template. **Nothing is pushed directly
-   to `main`.**
+   to `main`.** The `ci-pass` check must be green before merging (see
+   [docs/ci-cd.md](docs/ci-cd.md)).
 5. Pull requests are **squash-merged**. The squash commit message must follow
    Conventional Commits.
 

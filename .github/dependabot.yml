@@ -1,0 +1,29 @@
+# Weekly dependency updates. Minor and patch bumps arrive as one grouped PR per
+# ecosystem; major bumps arrive one PR each. Dependabot edits pins in place; if a pip PR
+# touches pyproject.toml, run `make lock` on its branch so both lock files stay in step.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories:
+      - "/"
+      - "/requirements"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]

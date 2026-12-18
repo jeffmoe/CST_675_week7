@@ -43,13 +43,18 @@ rl-inventory train --config configs/smoke.yaml --set env.floor=0.95 --set costs.
 | --- | --- |
 | `make install` | Install `requirements/dev.txt`, the package (editable) and pre-commit hooks |
 | `make lint` / `make format` / `make format-check` | Ruff lint, apply formatting, check formatting |
-| `make typecheck` | `mypy --strict` on `src/` and `scripts/hooks/` |
+| `make typecheck` | `mypy --strict` on `src/` and `scripts/` |
 | `make test` | Fast tests, coverage must be at least 85% |
 | `make test-slow` | Tests marked `slow` |
 | `make check` | lint + format-check + typecheck + test |
+| `make ci-local` | Every CI job's commands, locally (needs network for pip-audit) |
+| `make hygiene` | Scan this branch's commits for AI attribution (`HYGIENE_BASE=main`) |
 | `make lock` | Regenerate the lock files |
 | `make security` | bandit and pip-audit (needs network; not part of `check`) |
-| `make clean` | Remove caches and build output |
+| `make clean` | Remove caches, build output and `reports/` |
+
+CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
+described in [docs/ci-cd.md](docs/ci-cd.md).
 
 Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1`.
 

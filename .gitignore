@@ -227,6 +227,8 @@ __marimo__/
 # Anchored to the repo root so src/rl_inventory/data/ is not ignored.
 /data/
 /results/*
+# CI and `make ci-local` test reports
+/reports/
 !/results/.gitkeep
 kaggle.json
 .env
