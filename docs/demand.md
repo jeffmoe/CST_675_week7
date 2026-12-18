@@ -25,8 +25,9 @@ the items of the active sample mode (`data.sample.mode`) at every store.
 `results/` are git-ignored.
 
 `demand_paths.parquet` has one row per store-item-day over the full horizon (training
-and holdout). Its columns are the ids, `segment`, `d`, `date`, `snap`, `sell_price`,
-`sales`, `demand_decensored`, `forecast_mean`, `dispersion` and `mu`.
+and holdout). Its columns are the ids, `segment`, `d`, `date`, the two event types,
+`snap`, `sell_price`, `price_change_vs_4wk`, `sales`, `demand_decensored`,
+`forecast_mean`, `dispersion` and `mu`. The simulator (`rl_inventory.env`) reads it.
 
 ## 1. Stockout detection (`demand.censoring`)
 

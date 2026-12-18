@@ -67,6 +67,11 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
     assert cfg.env.n_actions == 22
     assert cfg.rl.gamma == 0.99
     assert cfg.env.episode_length == 365
+    assert cfg.env.max_lead_time_days == 5
+    assert cfg.env.record_noise.enabled is False
+    assert cfg.env.observation.demand_windows == (7, 28)
+    assert cfg.env.randomization.late_rate == (0.05, 0.20)
+    assert cfg.env.shocks.duration_days == (7, 28)
 
     # Section 4.1
     assert cfg.data.holdout_days == 365
@@ -134,6 +139,19 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
         "env.warehouse.fill_rate=1.1",
         "env.smoothing.cap=-0.25",
         "env.smoothing.window_days=0",
+        "env.initial_cover_days=-1",
+        "env.record_noise.probability=1.5",
+        "env.observation.demand_windows=[]",
+        "env.observation.scaled_clip=0",
+        "env.randomization.late_rate=[0.3, 0.1]",
+        "env.randomization.late_rate=[0.1, 1.2]",
+        "env.randomization.late_delay_max_days=[0, 2]",
+        "env.randomization.warehouse_fill_rate=[0, 1]",
+        "env.randomization.gross_margin=[0.1, 1]",
+        "env.shocks.probability=2",
+        "env.shocks.jump_multiplier=[0.5, 2]",
+        "env.shocks.drop_multiplier=[0.5, 1.5]",
+        "env.shocks.duration_days=[0, 5]",
         "rl.gamma=0",
         "rl.gamma=1.5",
         "data.split.holdout_start=2015-05-01",

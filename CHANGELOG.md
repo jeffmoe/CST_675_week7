@@ -44,9 +44,20 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   exits 3 on failure.
 - `docs/demand.md` method card and a synthetic demand fixture with planted stockouts
   (`tests/fixtures/demand_factory.py`).
+- Inventory simulator in `rl_inventory.env`: cost rates and daily cost by component
+  (`costs`); a demand-path panel (`panel`); a vectorised `InventoryEngine` that runs the
+  plan's daily cycle with a days-of-cover order rule, an allocation hook, random late
+  deliveries, optional inventory record noise and a per-day trace; a documented,
+  serialisable observation `FeatureSpec` (`observation`); episodes with domain
+  randomization and demand shocks (`scenario`); and the gymnasium environment
+  `SingleStoreItemEnv` with a reward scaled by `mu * price`.
+- `docs/design/decisions.md` records the choices the plan leaves open.
 
 ### Changed
 
+- New `env` settings: `initial_cover_days`, `record_noise`, `observation`,
+  `randomization` and `shocks`. `demand_paths.parquet` now also carries the event
+  types and `price_change_vs_4wk`.
 - `data.holdout_days` is replaced by explicit `data.split` dates (train
   2011-01-29 to 2015-05-23, holdout 2015-05-24 to 2016-05-22); `holdout_days` remains
   as a derived property. New `data` settings: `raw_dir`, `processed_dir`, `kaggle`,

@@ -31,6 +31,30 @@ env:                            # Sections 2.1 to 2.5
     cap: 0.25                   # max +/- change in a supplier's rolling order total (2.4)
     window_days: 7
     enabled: true
+  initial_cover_days: 7         # starting on-hand = round(7 * mu); pipeline empty (ADR-003)
+  record_noise:                 # inventory record errors (Section 5, data quality)
+    enabled: false              # the observation sees noisy on-hand; dynamics use the truth
+    probability: 0.3            # share of pair-days whose record is wrong
+    max_relative_error: 0.25    # recorded = round(true * (1 + e)), e ~ U(-0.25, 0.25)
+  observation:                  # Section 2.2 state features; see rl_inventory.env.observation
+    demand_windows: [7, 28]     # trailing de-censored demand mean and std
+    on_time_window_days: 28     # window for a supplier's recent on-time rate
+    scaled_clip: 50.0           # quantities scaled by mu are clipped to [0, 50]
+    price_change_clip: 1.0      # price_change_vs_4wk clipped to [-1, 1]
+  randomization:                # per-episode domain randomization (Section 4.2, 2.7 ranges)
+    enabled: true
+    late_rate: [0.05, 0.20]
+    late_delay_max_days: [1, 3] # lead-time spread: late delay ~ U{min_days, drawn max}
+    warehouse_fill_rate: [0.85, 1.0]
+    demand_noise: [0.5, 1.5]    # multiplier on the negative binomial dispersion
+    holding_rate: [0.15, 0.40]
+    gross_margin: [0.14, 0.34]
+                                # beta is drawn from costs.goodwill_beta_grid
+  shocks:                       # injected demand shocks (Section 4.2)
+    probability: 0.2            # share of episodes with one shock
+    jump_multiplier: [1.5, 3.0]
+    drop_multiplier: [0.3, 0.7]
+    duration_days: [7, 28]
 
 rl:                             # Section 2.6 objective
   gamma: 0.99
