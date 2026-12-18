@@ -60,9 +60,16 @@ def strip_comments(message: str) -> str:
     return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
 
 
-def find_violations(message: str) -> list[str]:
-    """Return a human-readable reason for each attribution pattern in ``message``."""
-    text = strip_comments(message)
+def find_violations(message: str, *, git_comments: bool = True) -> list[str]:
+    """Return a human-readable reason for each attribution pattern in ``message``.
+
+    Args:
+        message: Commit message, PR title or PR body.
+        git_comments: Treat ``#`` lines and the scissors line as git comments and ignore
+            them. True for a message being written; False for text that is already final,
+            such as stored commits or a Markdown PR body where ``#`` starts a heading.
+    """
+    text = strip_comments(message) if git_comments else message
     reasons: list[str] = []
     if CO_AUTHOR_RE.search(text):
         reasons.append("contains a Co-authored-by trailer")

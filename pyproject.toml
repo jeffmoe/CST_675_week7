@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+# hatchling 1.32+ writes Metadata-Version 2.5, which `twine check` cannot validate with the
+# packaging<25 that sagemaker v2 forces on the dev environment. Lift with the SDK pin.
+requires = ["hatchling>=1.27,<1.32"]
 build-backend = "hatchling.build"
 
 [project]
@@ -56,6 +58,10 @@ dev = [
     "python-pptx>=1.0",
     "kaggle>=1.6",
     "uv>=0.4",  # lock-file tool used by `make lock`
+    "build>=1.2",
+    "twine>=5.1",
+    "shellcheck-py>=0.10",
+    "actionlint-py>=1.7",
 ]
 
 [project.scripts]
@@ -63,6 +69,18 @@ rl-inventory = "rl_inventory.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rl_inventory"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/rl_inventory",
+    "tests",
+    "configs",
+    "requirements",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "pyproject.toml",
+]
 
 # --- Locking (uv pip compile) -------------------------------------------------
 # torch comes only from the PyTorch CPU index; every other package comes from PyPI.
@@ -105,7 +123,7 @@ docstring-code-format = true
 [tool.mypy]
 python_version = "3.10"
 strict = true
-files = ["src", "scripts/hooks"]
+files = ["src", "scripts"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
@@ -123,6 +141,7 @@ addopts = [
     "--strict-markers",
     "--strict-config",
     "--cov=rl_inventory",
+    "--cov=scripts",
     "--cov-report=term-missing",
 ]
 markers = [
@@ -136,7 +155,8 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["rl_inventory"]
+# The 85% gate covers the package and the Python scripts under scripts/.
+source = ["rl_inventory", "scripts"]
 branch = true
 # Only modules that cannot run without real AWS may be listed here. Keep it short and
 # explicit; none exist yet. Add each module by path when it is written, e.g.

@@ -1,0 +1,205 @@
+# Continuous integration. Each job runs the Makefile target of the same name, so
+# `make ci-local` reproduces CI on a workstation. `ci-pass` is the only required
+# status check (see docs/ci-cd.md). CI never uses AWS credentials: AWS calls in tests
+# are mocked with moto, and the fake credentials below stop any real call.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    # `edited` re-runs the commit-hygiene scan when the PR title or body changes.
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+  FORCE_COLOR: "1"
+  RUFF_OUTPUT_FORMAT: github
+  SAGEMAKER_SUPPRESS_V2_WARNING: "1"
+  TORCH_CPU_INDEX: https://download.pytorch.org/whl/cpu
+  # No AWS access from CI: dummy credentials (what moto expects), no instance metadata,
+  # and the aws-marked tests stay skipped.
+  AWS_ACCESS_KEY_ID: testing
+  AWS_SECRET_ACCESS_KEY: testing
+  AWS_SESSION_TOKEN: testing
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+  RUN_AWS_TESTS: "0"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install lint tools (versions pinned by the dev lock)
+        run: python -m pip install -c requirements/dev.txt ruff nbstripout shellcheck-py actionlint-py
+      - name: ruff, shellcheck, nbstripout --verify, actionlint
+        run: make ci-lint
+
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install locked dev dependencies
+        run: make install-ci
+      - name: mypy --strict
+        run: make ci-typecheck
+
+  test:
+    name: test (py${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install locked dev dependencies
+        run: make install-ci
+      - name: pytest (not slow, not aws) with coverage gate
+        run: make ci-test
+      - name: Upload coverage.xml and JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-py${{ matrix.python-version }}
+          path: |
+            reports/coverage.xml
+            reports/junit.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  security:
+    name: security (py${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The universal lock pins different versions per Python; audit each set.
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install security tools (versions pinned by the dev lock)
+        run: python -m pip install -c requirements/dev.txt bandit pip-audit
+      - name: bandit (medium+) and pip-audit on the runtime lock
+        run: make ci-security
+
+  infra-lint:
+    name: infra-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install cfn-lint (version pinned by the dev lock)
+        run: python -m pip install -c requirements/dev.txt cfn-lint
+      - name: cfn-lint on infra/ (skips when there are no templates)
+        run: make ci-infra-lint
+
+  commit-hygiene:
+    name: commit-hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Scan PR commits, title and body for AI attribution
+        # PR text is untrusted: it reaches the script only through env, never the shell.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: make hygiene HYGIENE_BASE="$BASE_SHA"
+
+  ci-pass:
+    name: ci-pass
+    if: always()
+    needs: [lint, typecheck, test, security, infra-lint, commit-hygiene]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed or be intentionally skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          # Jobs that are skipped on purpose outside pull requests.
+          PR_ONLY_JOBS: commit-hygiene
+        run: |
+          fail=0
+          for job in $(jq -r 'keys[]' <<<"$NEEDS"); do
+            result="$(jq -r --arg j "$job" '.[$j].result' <<<"$NEEDS")"
+            echo "$job: $result"
+            case "$result" in
+              success) ;;
+              skipped)
+                if [[ "$EVENT" != pull_request && " $PR_ONLY_JOBS " == *" $job "* ]]; then
+                  echo "  (skipped on purpose: runs on pull requests only)"
+                else
+                  echo "::error::$job was skipped unexpectedly"
+                  fail=1
+                fi
+                ;;
+              *)
+                echo "::error::$job finished with '$result'"
+                fail=1
+                ;;
+            esac
+          done
+          exit "$fail"
