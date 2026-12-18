@@ -308,7 +308,7 @@ mdit-py-plugins==0.8.0 ; python_full_version >= '3.11'
     # via jupytext
 mdurl==0.1.2
     # via markdown-it-py
-mock==4.0.3
+mock==5.2.0
     # via sagemaker-core
 more-itertools==11.1.0 ; python_full_version < '3.11' and platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via
