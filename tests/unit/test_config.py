@@ -1,0 +1,266 @@
+"""Tests for rl_inventory.config: plan defaults, validation and merge precedence."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from rl_inventory.config import (
+    BASE_CONFIG_ENV_VAR,
+    Config,
+    ConfigError,
+    apply_overrides,
+    deep_merge,
+    find_base_config,
+    load_config,
+    parse_override,
+    read_yaml,
+)
+
+
+@pytest.fixture
+def base_data(base_config_path: Path) -> dict[str, Any]:
+    return read_yaml(base_config_path)
+
+
+def _with(data: dict[str, Any], *overrides: str) -> dict[str, Any]:
+    return apply_overrides(data, overrides)
+
+
+# --- defaults match docs/design/plan.md ---------------------------------------
+
+
+def test_base_config_matches_plan(base_config_path: Path) -> None:
+    cfg = load_config(base_path=base_config_path)
+
+    # Section 2.7 cost assumptions
+    assert cfg.costs.holding_rate == 0.25
+    assert cfg.costs.gross_margin == 0.24
+    assert cfg.costs.unit_cost_ratio == pytest.approx(0.76)
+    assert cfg.costs.goodwill_beta_grid == (0.0, 0.5, 1.0)
+    assert cfg.costs.goodwill_beta in {0.0, 0.5, 1.0}
+    assert cfg.costs.fixed_order_cost is None  # placeholder until calibrated
+    assert not cfg.costs.is_order_cost_calibrated
+    assert cfg.costs.fixed_order_cost_target_orders_per_week == 2.0
+    assert cfg.costs.days_per_year == 365
+
+    # Section 2.7 supply assumptions
+    assert cfg.env.lead_time.base_days == 2
+    assert cfg.env.lead_time.late_rate == 0.10
+    assert (cfg.env.lead_time.late_delay_min_days, cfg.env.lead_time.late_delay_max_days) == (1, 2)
+    assert cfg.env.warehouse.fill_rate == 0.95
+    assert cfg.env.spoilage is False
+
+    # Sections 2.3, 2.4, 2.6
+    assert cfg.env.floor == 0.90
+    assert cfg.env.floor_report_grid == (0.90, 0.925, 0.95)
+    assert cfg.env.smoothing.cap == 0.25
+    assert cfg.env.smoothing.window_days == 7
+    assert cfg.env.smoothing.enabled is True
+    assert cfg.env.max_days_of_cover == 21
+    assert cfg.env.n_actions == 22
+    assert cfg.rl.gamma == 0.99
+    assert cfg.env.episode_length == 365
+
+    # Section 4.1
+    assert cfg.data.holdout_days == 365
+    assert cfg.data.decensor_p_threshold == 0.01
+    assert isinstance(cfg.seed, int)
+
+
+def test_config_is_frozen(base_config_path: Path) -> None:
+    cfg = load_config(base_path=base_config_path)
+    with pytest.raises(ValidationError):
+        cfg.env.floor = 0.5  # type: ignore[misc]
+
+
+def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
+    cfg = load_config(repo_root / "configs" / "smoke.yaml", base_path=base_config_path)
+    assert cfg.env.episode_length < 365
+    assert cfg.costs.holding_rate == 0.25  # untouched values come from base
+
+
+# --- invalid values are rejected ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "costs.holding_rate=-0.1",
+        "costs.gross_margin=0",
+        "costs.gross_margin=1.2",
+        "costs.goodwill_beta=0.3",
+        "costs.goodwill_beta=-1",
+        "costs.goodwill_beta_grid=[0, 2]",
+        "costs.goodwill_beta_grid=[]",
+        "costs.fixed_order_cost=-5",
+        "costs.days_per_year=0",
+        "env.floor=1.01",
+        "env.floor=-0.1",
+        "env.floor_report_grid=[0.9, 1.5]",
+        "env.max_days_of_cover=0",
+        "env.episode_length=-1",
+        "env.lead_time.base_days=0",
+        "env.lead_time.late_rate=-0.1",
+        "env.lead_time.late_rate=1.5",
+        "env.lead_time.late_delay_min_days=3",
+        "env.warehouse.fill_rate=0",
+        "env.warehouse.fill_rate=1.1",
+        "env.smoothing.cap=-0.25",
+        "env.smoothing.window_days=0",
+        "rl.gamma=0",
+        "rl.gamma=1.5",
+        "data.holdout_days=0",
+        "data.decensor_p_threshold=1",
+        "seed=-1",
+        "env.unknown_key=1",
+        "env.floor=high",
+    ],
+)
+def test_invalid_values_rejected(base_data: dict[str, Any], override: str) -> None:
+    with pytest.raises(ValidationError):
+        Config.model_validate(_with(base_data, override))
+
+
+def test_missing_required_value_rejected(base_data: dict[str, Any]) -> None:
+    del base_data["env"]["floor"]
+    with pytest.raises(ValidationError, match="floor"):
+        Config.model_validate(base_data)
+
+
+def test_calibrated_order_cost_accepted(base_data: dict[str, Any]) -> None:
+    cfg = Config.model_validate(_with(base_data, "costs.fixed_order_cost=1.5"))
+    assert cfg.costs.fixed_order_cost == 1.5
+    assert cfg.costs.is_order_cost_calibrated
+
+
+@given(st.floats(min_value=0, max_value=1, allow_nan=False))
+def test_any_floor_in_unit_interval_accepted(floor: float) -> None:
+    data = read_yaml(Path(__file__).resolve().parents[2] / "configs" / "base.yaml")
+    data["env"]["floor"] = floor
+    assert Config.model_validate(data).env.floor == floor
+
+
+# --- merge order ---------------------------------------------------------------
+
+
+def test_merge_order_base_then_file_then_cli(base_config_path: Path, fixtures_dir: Path) -> None:
+    override_file = fixtures_dir / "override.yaml"
+
+    from_file = load_config(override_file, base_path=base_config_path)
+    assert from_file.seed == 7
+    assert from_file.env.floor == 0.925
+    assert from_file.env.lead_time.base_days == 4
+    assert from_file.env.lead_time.late_rate == 0.10  # sibling kept from base
+
+    with_cli = load_config(
+        override_file,
+        ["env.floor=0.95", "env.floor=0.9", "rl.gamma=0.95"],
+        base_path=base_config_path,
+    )
+    assert with_cli.env.floor == 0.9  # CLI beats file; later CLI beats earlier
+    assert with_cli.rl.gamma == 0.95
+    assert with_cli.env.lead_time.base_days == 4  # file value survives CLI
+
+
+def test_deep_merge_is_nested_and_pure() -> None:
+    base = {"a": {"b": 1, "c": [1, 2]}, "d": 1}
+    override = {"a": {"c": [3]}, "e": 2}
+    merged = deep_merge(base, override)
+    assert merged == {"a": {"b": 1, "c": [3]}, "d": 1, "e": 2}
+    assert base == {"a": {"b": 1, "c": [1, 2]}, "d": 1}
+
+
+def test_override_replaces_section_with_scalar_only_when_asked() -> None:
+    assert deep_merge({"a": {"b": 1}}, {"a": 5}) == {"a": 5}
+
+
+@pytest.mark.parametrize(
+    ("item", "keys", "value"),
+    [
+        ("env.floor=0.95", ["env", "floor"], 0.95),
+        ("seed=3", ["seed"], 3),
+        ("env.smoothing.enabled=false", ["env", "smoothing", "enabled"], False),
+        ("costs.fixed_order_cost=null", ["costs", "fixed_order_cost"], None),
+        ("costs.fixed_order_cost=", ["costs", "fixed_order_cost"], None),
+        ("env.floor_report_grid=[0.9, 0.95]", ["env", "floor_report_grid"], [0.9, 0.95]),
+        (" env.floor = 0.9", ["env", "floor"], 0.9),
+    ],
+)
+def test_parse_override(item: str, keys: list[str], value: object) -> None:
+    assert parse_override(item) == (keys, value)
+
+
+@pytest.mark.parametrize("item", ["env.floor", "=1", "env..floor=1", ".floor=1"])
+def test_malformed_override_rejected(item: str) -> None:
+    with pytest.raises(ConfigError):
+        parse_override(item)
+
+
+def test_override_through_scalar_rejected() -> None:
+    with pytest.raises(ConfigError, match="not a section"):
+        apply_overrides({"seed": 1}, ["seed.x=2"])
+
+
+def test_apply_overrides_does_not_mutate_input() -> None:
+    data = {"env": {"floor": 0.9}}
+    apply_overrides(data, ["env.floor=0.95"])
+    assert data == {"env": {"floor": 0.9}}
+
+
+# --- file handling --------------------------------------------------------------
+
+
+def test_read_yaml_empty_and_invalid(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("", encoding="utf-8")
+    assert read_yaml(empty) == {}
+
+    listy = tmp_path / "list.yaml"
+    listy.write_text(yaml.safe_dump([1, 2]), encoding="utf-8")
+    with pytest.raises(ConfigError, match="mapping"):
+        read_yaml(listy)
+
+    with pytest.raises(ConfigError, match="cannot read"):
+        read_yaml(tmp_path / "missing.yaml")
+
+
+def test_find_base_config_searches_parents(
+    repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(BASE_CONFIG_ENV_VAR, raising=False)
+    found = find_base_config(repo_root / "src" / "rl_inventory")
+    assert found == repo_root / "configs" / "base.yaml"
+
+
+def test_find_base_config_default_uses_cwd(
+    repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(BASE_CONFIG_ENV_VAR, raising=False)
+    monkeypatch.chdir(repo_root / "tests")
+    assert load_config().env.floor == 0.90
+
+
+def test_find_base_config_env_var(
+    tmp_path: Path, base_config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom = tmp_path / "base.yaml"
+    custom.write_text(base_config_path.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setenv(BASE_CONFIG_ENV_VAR, str(custom))
+    assert find_base_config() == custom
+
+    monkeypatch.setenv(BASE_CONFIG_ENV_VAR, str(tmp_path / "nope.yaml"))
+    with pytest.raises(ConfigError, match="missing file"):
+        find_base_config()
+
+
+def test_find_base_config_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(BASE_CONFIG_ENV_VAR, raising=False)
+    with pytest.raises(ConfigError, match="could not find"):
+        find_base_config(tmp_path)

@@ -153,9 +153,10 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
+# Anchored (git ignores case on Windows): src/rl_inventory/env/ is source code.
+/env/
 venv/
-ENV/
+/ENV/
 env.bak/
 venv.bak/
 
@@ -221,3 +222,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project (rl_inventory) ---------------------------------------------------
+# Anchored to the repo root so src/rl_inventory/data/ is not ignored.
+/data/
+/results/*
+!/results/.gitkeep
+kaggle.json
+.env
+.env.*
+# Model artifacts and archives
+*.zip
+*.pt
+*.pth
+*.tar.gz
+*.onnx
+.ipynb_checkpoints/
+# Local Claude Code settings (project settings in .claude/settings.json are tracked)
+.claude/settings.local.json

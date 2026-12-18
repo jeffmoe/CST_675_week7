@@ -1,0 +1,158 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rl_inventory"
+version = "0.1.0"
+description = "Reinforcement learning for daily store-item inventory replenishment (M5 running example)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Private :: Do Not Upload",
+]
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "pyarrow>=15",
+    "pyyaml>=6.0",
+    "pydantic>=2.6",
+    "scipy>=1.11",
+    "gymnasium>=1.0",
+    "stable-baselines3>=2.3",
+    # CPU build: resolved from the PyTorch CPU index (see [tool.uv.sources]).
+    "torch>=2.3",
+    "lightgbm>=4.3",
+    "matplotlib>=3.8",
+    "boto3>=1.34",
+    # v3 of the SDK removed sagemaker.pytorch.PyTorch and Estimator.deploy(); see README.
+    "sagemaker>=2.257,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "hypothesis>=6.100",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "pandas-stubs>=2.1",
+    "types-PyYAML>=6.0",
+    "boto3-stubs[s3,iam,sagemaker,cloudformation]>=1.34",
+    "moto[s3,iam,sagemaker,cloudformation]>=5.0",
+    "cfn-lint>=1.0",
+    "pre-commit>=3.7",
+    "bandit>=1.7",
+    "pip-audit>=2.7",
+    "nbstripout>=0.7",
+    "nbmake>=1.5",
+    "python-pptx>=1.0",
+    "kaggle>=1.6",
+    "uv>=0.4",  # lock-file tool used by `make lock`
+]
+
+[project.scripts]
+rl-inventory = "rl_inventory.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rl_inventory"]
+
+# --- Locking (uv pip compile) -------------------------------------------------
+# torch comes only from the PyTorch CPU index; every other package comes from PyPI.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+# --- Ruff ---------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests", "scripts"]
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "B", "UP", "N", "SIM", "C4", "RUF", "PL", "PT", "S", "D", "T20", "LOG",
+]
+ignore = [
+    "D105",   # magic-method docstrings
+    "D107",   # __init__ docstrings (documented on the class)
+    "PLR0913", # config-heavy functions legitimately take many arguments
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "D", "PLR2004", "PLC0415"]
+"scripts/**" = ["T20"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+# --- mypy ---------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src", "scripts/hooks"]
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# --- pytest / coverage --------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=rl_inventory",
+    "--cov-report=term-missing",
+]
+markers = [
+    "slow: long-running tests; excluded from `make test`, run with `make test-slow`",
+    "aws: needs real AWS credentials and resources; skipped unless RUN_AWS_TESTS=1",
+]
+filterwarnings = [
+    "error",
+    # The v2 SDK is pinned on purpose (README, "SageMaker SDK pin").
+    "ignore:You are using the SageMaker Python SDK v2:Warning",
+]
+
+[tool.coverage.run]
+source = ["rl_inventory"]
+branch = true
+# Only modules that cannot run without real AWS may be listed here. Keep it short and
+# explicit; none exist yet. Add each module by path when it is written, e.g.
+# "src/rl_inventory/aws/<module>.py".
+omit = []
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = false
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+# --- bandit -------------------------------------------------------------------
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]

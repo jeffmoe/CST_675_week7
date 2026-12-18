@@ -1,0 +1,258 @@
+"""Typed configuration for the replenishment model (plan Sections 2.3 to 2.7).
+
+The models here define structure and validation only. Every value comes from
+``configs/base.yaml``, optionally overlaid by an override YAML and then by dotted
+``key.path=value`` overrides, in that order. Nothing in this module holds a default
+for a modelling assumption.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import os
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, model_validator
+
+logger = logging.getLogger(__name__)
+
+BASE_CONFIG_ENV_VAR = "RL_INVENTORY_BASE_CONFIG"
+BASE_CONFIG_RELATIVE_PATH = Path("configs") / "base.yaml"
+ALLOWED_GOODWILL_BETAS = frozenset({0.0, 0.5, 1.0})
+"""Goodwill multiples the plan evaluates (Section 2.7: report beta = 0, 0.5 and 1)."""
+
+
+class ConfigError(ValueError):
+    """Raised when configuration files or overrides cannot be read or applied."""
+
+
+class _Frozen(BaseModel):
+    """Base model: immutable, and unknown keys are an error (catches override typos)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CostConfig(_Frozen):
+    """Reward cost parameters (plan Sections 2.6 and 2.7)."""
+
+    holding_rate: float = Field(ge=0, le=1, description="Holding cost per year, share of cost.")
+    gross_margin: float = Field(gt=0, lt=1, description="Margin as a share of price.")
+    goodwill_beta: float = Field(description="Goodwill penalty as a multiple of unit margin.")
+    goodwill_beta_grid: tuple[float, ...] = Field(min_length=1)
+    fixed_order_cost: float | None = Field(
+        ge=0, description="K per order placed; None until calibrated."
+    )
+    fixed_order_cost_target_orders_per_week: float = Field(gt=0)
+    days_per_year: PositiveInt
+
+    @model_validator(mode="after")
+    def _check_betas(self) -> CostConfig:
+        betas = (self.goodwill_beta, *self.goodwill_beta_grid)
+        bad = sorted({b for b in betas if b not in ALLOWED_GOODWILL_BETAS})
+        if bad:
+            allowed = sorted(ALLOWED_GOODWILL_BETAS)
+            msg = f"goodwill beta must be one of {allowed}; got {bad}"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def unit_cost_ratio(self) -> float:
+        """Unit cost as a share of price, ``1 - gross_margin`` (0.76 in the base case)."""
+        return 1.0 - self.gross_margin
+
+    @property
+    def is_order_cost_calibrated(self) -> bool:
+        """Whether the fixed order cost K has been set."""
+        return self.fixed_order_cost is not None
+
+
+class LeadTimeConfig(_Frozen):
+    """Store lead-time distribution (plan Section 2.7)."""
+
+    base_days: PositiveInt
+    late_rate: float = Field(ge=0, le=1)
+    late_delay_min_days: NonNegativeInt
+    late_delay_max_days: NonNegativeInt
+
+    @model_validator(mode="after")
+    def _check_delay_range(self) -> LeadTimeConfig:
+        if self.late_delay_min_days > self.late_delay_max_days:
+            msg = "late_delay_min_days must not exceed late_delay_max_days"
+            raise ValueError(msg)
+        return self
+
+
+class WarehouseConfig(_Frozen):
+    """Warehouse supply (plan Section 2.7)."""
+
+    fill_rate: float = Field(gt=0, le=1)
+
+
+class SmoothingConfig(_Frozen):
+    """Supplier order smoothing rule (plan Section 2.4)."""
+
+    cap: float = Field(ge=0, description="Max relative change in a rolling order total.")
+    window_days: PositiveInt
+    enabled: bool
+
+
+class EnvConfig(_Frozen):
+    """Simulator and action-space settings (plan Sections 2.1 to 2.5)."""
+
+    floor: float = Field(ge=0, le=1, description="Per-store fill-rate floor.")
+    floor_report_grid: tuple[float, ...] = Field(min_length=1)
+    max_days_of_cover: PositiveInt
+    episode_length: PositiveInt
+    spoilage: bool
+    lead_time: LeadTimeConfig
+    warehouse: WarehouseConfig
+    smoothing: SmoothingConfig
+
+    @model_validator(mode="after")
+    def _check_floor_grid(self) -> EnvConfig:
+        if any(not 0 <= f <= 1 for f in self.floor_report_grid):
+            msg = "floor_report_grid values must lie in [0, 1]"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def n_actions(self) -> int:
+        """Number of discrete days-of-cover choices, ``max_days_of_cover + 1``."""
+        return self.max_days_of_cover + 1
+
+
+class RLConfig(_Frozen):
+    """Learning objective settings (plan Section 2.6)."""
+
+    gamma: float = Field(gt=0, le=1)
+
+
+class DataConfig(_Frozen):
+    """Data preparation settings (plan Section 4.1)."""
+
+    holdout_days: PositiveInt
+    decensor_p_threshold: float = Field(gt=0, lt=1)
+
+
+class Config(_Frozen):
+    """Root configuration."""
+
+    seed: NonNegativeInt
+    costs: CostConfig
+    env: EnvConfig
+    rl: RLConfig
+    data: DataConfig
+
+
+def find_base_config(start: Path | None = None) -> Path:
+    """Locate ``configs/base.yaml``.
+
+    Uses ``$RL_INVENTORY_BASE_CONFIG`` if set, otherwise searches ``start`` (default:
+    the working directory) and its parents.
+
+    Raises:
+        ConfigError: If no base config is found.
+    """
+    env_path = os.environ.get(BASE_CONFIG_ENV_VAR)
+    if env_path:
+        path = Path(env_path)
+        if not path.is_file():
+            msg = f"{BASE_CONFIG_ENV_VAR} points to a missing file: {path}"
+            raise ConfigError(msg)
+        return path
+    here = (start or Path.cwd()).resolve()
+    for directory in (here, *here.parents):
+        candidate = directory / BASE_CONFIG_RELATIVE_PATH
+        if candidate.is_file():
+            return candidate
+    msg = f"could not find {BASE_CONFIG_RELATIVE_PATH} in {here} or its parents"
+    raise ConfigError(msg)
+
+
+def read_yaml(path: Path) -> dict[str, Any]:
+    """Read a YAML file whose top level is a mapping (an empty file gives ``{}``)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        msg = f"cannot read config file {path}: {exc}"
+        raise ConfigError(msg) from exc
+    data = yaml.safe_load(text)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        msg = f"top level of {path} must be a mapping, got {type(data).__name__}"
+        raise ConfigError(msg)
+    return data
+
+
+def deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``base`` updated by ``override``; nested mappings merge, other values replace."""
+    merged: dict[str, Any] = copy.deepcopy(dict(base))
+    for key, value in override.items():
+        current = merged.get(key)
+        if isinstance(current, Mapping) and isinstance(value, Mapping):
+            merged[key] = deep_merge(current, value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def parse_override(item: str) -> tuple[list[str], Any]:
+    """Split ``"a.b.c=value"`` into a key path and a YAML-parsed value.
+
+    Raises:
+        ConfigError: If the item has no ``=`` or an empty key segment.
+    """
+    key, sep, raw = item.partition("=")
+    keys = key.strip().split(".")
+    if not sep or any(not k for k in keys):
+        msg = f"override must look like 'section.key=value', got {item!r}"
+        raise ConfigError(msg)
+    return keys, yaml.safe_load(raw) if raw.strip() else None
+
+
+def apply_overrides(data: Mapping[str, Any], overrides: Iterable[str]) -> dict[str, Any]:
+    """Apply dotted ``key.path=value`` overrides in order and return a new mapping."""
+    result: dict[str, Any] = copy.deepcopy(dict(data))
+    for item in overrides:
+        keys, value = parse_override(item)
+        node = result
+        for k in keys[:-1]:
+            child = node.setdefault(k, {})
+            if not isinstance(child, dict):
+                msg = f"cannot set {item!r}: {k!r} is not a section"
+                raise ConfigError(msg)
+            node = child
+        node[keys[-1]] = value
+    return result
+
+
+def load_config(
+    override_path: Path | None = None,
+    overrides: Iterable[str] = (),
+    base_path: Path | None = None,
+) -> Config:
+    """Build a validated :class:`Config`.
+
+    Precedence, lowest to highest: ``base_path`` (default: :func:`find_base_config`),
+    ``override_path``, then each dotted override in order.
+
+    Raises:
+        ConfigError: If a file cannot be read or an override is malformed.
+        pydantic.ValidationError: If the merged values are invalid.
+    """
+    base_file = base_path or find_base_config()
+    data = read_yaml(base_file)
+    sources = [str(base_file)]
+    if override_path is not None:
+        data = deep_merge(data, read_yaml(override_path))
+        sources.append(str(override_path))
+    override_list = list(overrides)
+    data = apply_overrides(data, override_list)
+    config = Config.model_validate(data)
+    logger.debug("loaded config from %s with %d override(s)", sources, len(override_list))
+    return config

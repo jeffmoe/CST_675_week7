@@ -1,0 +1,6 @@
+# Test override: changes one nested value and one top-level value.
+seed: 7
+env:
+  floor: 0.925
+  lead_time:
+    base_days: 4

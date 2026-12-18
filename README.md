@@ -1,2 +1,130 @@
-# CST_675_week7
-Applying Reinforcement Learning (RL) to Optimize Retail Inventory Management
+# Applying Reinforcement Learning (RL) to Optimize Retail Inventory Management
+
+Applying reinforcement learning to retail inventory replenishment. One shared PPO policy
+sets a daily days-of-cover target for every store-item pair in a multi-store chain, with
+a fixed 90% fill-rate floor and supplier smoothing rules outside the learned policy.
+Walmart's M5 sales data is the running example. The design is in
+[docs/design/plan.md](docs/design/plan.md) and the course brief in
+[docs/design/assignment.md](docs/design/assignment.md).
+
+> **Status:** repository scaffold only. Configuration and the CLI skeleton exist; the
+> data pipeline, simulator, baselines, training and AWS steps are not implemented yet.
+
+> [!WARNING]
+> **AWS cost.** SageMaker training jobs, notebook instances and especially inference
+> endpoints bill while they exist, whether or not they are used. After any AWS run,
+> tear everything down with [`scripts/deprovision.sh`](scripts/deprovision.sh) and check
+> the SageMaker console. (The script is a stub for now; it prints the manual clean-up
+> commands.)
+
+## Quickstart
+
+Needs Python 3.10 to 3.12 and GNU make.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows (Git Bash): source .venv/Scripts/activate
+make install                       # pinned deps + editable package + git hooks
+make check                         # lint, format check, mypy, tests with coverage gate
+rl-inventory --help
+```
+
+On Windows, make is not installed by default: `winget install ezwinports.make` provides
+it, and Git Bash runs the Makefile as written.
+
+Configuration lives in [configs/base.yaml](configs/base.yaml). Layer an override file
+and dotted keys on top (later wins):
+
+```bash
+rl-inventory train --config configs/smoke.yaml --set env.floor=0.95 --set costs.goodwill_beta=1
+```
+
+| Target | What it does |
+| --- | --- |
+| `make install` | Install `requirements/dev.txt`, the package (editable) and pre-commit hooks |
+| `make lint` / `make format` / `make format-check` | Ruff lint, apply formatting, check formatting |
+| `make typecheck` | `mypy --strict` on `src/` and `scripts/hooks/` |
+| `make test` | Fast tests, coverage must be at least 85% |
+| `make test-slow` | Tests marked `slow` |
+| `make check` | lint + format-check + typecheck + test |
+| `make lock` | Regenerate the lock files |
+| `make security` | bandit and pip-audit (needs network; not part of `check`) |
+| `make clean` | Remove caches and build output |
+
+Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1`.
+
+## Project map
+
+| Module | Responsibility | Plan section |
+| --- | --- | --- |
+| `rl_inventory.config` | Typed config, YAML loading and overrides | 2.3 to 2.7 |
+| `rl_inventory.cli` | `rl-inventory` entry point | all |
+| `rl_inventory.data` | M5 download, loading, train/holdout split | 1.3, 4.1 |
+| `rl_inventory.demand` | De-censoring and probabilistic demand model | 1.4, 4.1 |
+| `rl_inventory.env` | Simulator: decision cycle, allocation, smoothing, reward | 2.1 to 2.6 |
+| `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |
+| `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |
+| `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |
+| `rl_inventory.aws` | SageMaker training, deployment, teardown | assignment Steps 1 to 3 |
+
+Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
+(CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,
+`results/` (generated, git-ignored). `data/` is git-ignored and holds the M5 download.
+
+## Dependency notes
+
+### Lock files
+
+`requirements/runtime.txt` and `requirements/dev.txt` are produced by
+[uv](https://docs.astral.sh/uv/) (`uv pip compile --universal`), so one file covers
+Linux, macOS and Windows on Python 3.10+. Regenerate after editing dependencies in
+`pyproject.toml`:
+
+```bash
+make lock
+# which runs:
+# uv pip compile pyproject.toml --universal --python-version 3.10 -o requirements/runtime.txt
+# uv pip compile pyproject.toml --universal --python-version 3.10 --extra dev -o requirements/dev.txt
+```
+
+PyTorch is the CPU build. `[tool.uv.sources]` takes `torch` only from
+`https://download.pytorch.org/whl/cpu` (the `+cpu` wheels on Linux and Windows; macOS
+wheels are CPU-only already). Install the lock files with
+`pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements/dev.txt`,
+as `make install` does. The index URL is not written into the files on purpose: a
+`--index-url` line inside a requirements file makes pip drop a command-line
+`--extra-index-url`.
+
+### SageMaker SDK pin: `sagemaker>=2.257,<3`
+
+Version 3 of the SageMaker Python SDK replaced the framework estimator classes
+(`sagemaker.pytorch.PyTorch` and friends) and `Estimator.deploy()` with the unified
+`ModelTrainer` and `ModelBuilder` APIs. The assignment's workflow
+(`rl_estimator.fit(...)`, `rl_estimator.deploy(initial_instance_count=1, instance_type="ml.m5.large")`)
+is the v2 API, so the project stays on v2. Checked against 2.257.9, the latest 2.x on
+PyPI as of 2026-12-18: `sagemaker.pytorch.PyTorch` imports and has `.deploy()`. The v2
+SDK prints a deprecation warning on import (set `SAGEMAKER_SUPPRESS_V2_WARNING=1` to
+silence it). Moving to v3 is future work.
+
+### SageMaker PyTorch container Python versions
+
+Code must also run inside the AWS-managed SageMaker PyTorch containers, which is why
+`requires-python` is `>=3.10`. The image registry bundled with SDK 2.257.9 lists:
+
+| PyTorch | Training image | Inference image |
+| --- | --- | --- |
+| 2.4.0, 2.5.1 | py311 | py311 |
+| 2.6.0 | py312 | py312 |
+| 2.7.1, 2.8.0 | py312 | not listed |
+
+AWS's Deep Learning Containers docs also list a PyTorch 2.9 SageMaker training image
+on Python 3.12. Target **Python 3.12** (PyTorch 2.6 or later) for SageMaker jobs.
+Python 3.11 is the fallback for older images.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes reach `main` only through pull requests.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

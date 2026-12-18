@@ -1,0 +1,40 @@
+# Base configuration. Every modelling assumption lives here, not in code.
+# Section numbers refer to docs/design/plan.md. Override with a second YAML
+# (`--config configs/smoke.yaml`) and/or dotted keys (`--set env.floor=0.95`).
+
+seed: 20261209
+
+costs:                          # Section 2.6 reward terms; Section 2.7 assumptions
+  holding_rate: 0.25            # fraction of unit cost per year (h_i = rate * c_i / 365)
+  gross_margin: 0.24            # unit cost c_i = (1 - gross_margin) * price = 0.76 * price
+  goodwill_beta: 0.5            # g_i = beta * m_i; plan reports beta in {0, 0.5, 1}
+  goodwill_beta_grid: [0.0, 0.5, 1.0]
+  fixed_order_cost: null        # K; placeholder until calibrated (Prompt 6) so a tuned
+                                # (s,S) orders ~2x/week for the median item
+  fixed_order_cost_target_orders_per_week: 2.0
+  days_per_year: 365
+
+env:                            # Sections 2.1 to 2.5
+  floor: 0.90                   # per-store fill-rate floor enforced by allocation (2.4)
+  floor_report_grid: [0.90, 0.925, 0.95]
+  max_days_of_cover: 21         # action k in {0, ..., 21} (2.3)
+  episode_length: 365           # simulated days per episode (4.2)
+  spoilage: false               # no expiry (2.7); flagged as a FOODS limitation
+  lead_time:
+    base_days: 2                # store lead time L (2.7)
+    late_rate: 0.10             # share of orders that arrive late
+    late_delay_min_days: 1
+    late_delay_max_days: 2
+  warehouse:
+    fill_rate: 0.95             # share of requests the warehouse can fill (2.7)
+  smoothing:
+    cap: 0.25                   # max +/- change in a supplier's rolling order total (2.4)
+    window_days: 7
+    enabled: true
+
+rl:                             # Section 2.6 objective
+  gamma: 0.99
+
+data:                           # Section 4.1
+  holdout_days: 365             # final year kept for validation only
+  decensor_p_threshold: 0.01    # zero-run probability below which a stockout is assumed

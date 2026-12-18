@@ -1,0 +1,5 @@
+# Code owners are requested automatically on pull requests.
+# TODO: replace @OWNER_PLACEHOLDER with the real GitHub user or team before enabling
+# "Require review from Code Owners" in branch protection.
+
+* @OWNER_PLACEHOLDER

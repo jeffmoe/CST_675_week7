@@ -1,0 +1,46 @@
+# Install with `make install` (runs `pre-commit install --install-hooks`), which sets up
+# both the pre-commit and commit-msg stages.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+minimum_pre_commit_version: "3.7.0"
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8 # keep in step with ruff in requirements/dev.txt
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-yaml
+        exclude: ^infra/ # CloudFormation tags (!Ref, !Sub) are validated by cfn-lint instead
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+      - id: detect-aws-credentials
+        args: [--allow-missing-credentials]
+
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.2
+    hooks:
+      - id: nbstripout
+
+  - repo: local
+    hooks:
+      # Runs in the project venv so mypy sees the real installed packages and stubs.
+      - id: mypy
+        name: mypy (strict)
+        entry: python -m mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: reject-ai-trailers
+        name: reject AI attribution in commit messages
+        entry: python scripts/hooks/reject_ai_trailers.py
+        language: python
+        stages: [commit-msg]

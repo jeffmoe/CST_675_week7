@@ -1,0 +1,8 @@
+# Smoke-test overrides: short episodes so an end-to-end run finishes in seconds.
+# Merged on top of configs/base.yaml.
+
+env:
+  episode_length: 28
+
+data:
+  holdout_days: 28
