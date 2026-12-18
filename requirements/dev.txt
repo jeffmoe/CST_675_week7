@@ -95,7 +95,7 @@ comm==0.2.3
     # via ipykernel
 contourpy==1.3.2 ; python_full_version < '3.11'
     # via matplotlib
-contourpy==1.3.3 ; python_full_version == '3.11.*'
+contourpy==1.4.0 ; python_full_version == '3.11.*'
     # via matplotlib
 contourpy==1.4.0 ; python_full_version >= '3.12'
     # via matplotlib
@@ -168,7 +168,7 @@ google-pasta==0.2.0
     # via sagemaker
 graphene==3.4.3
     # via sagemaker
-graphql-core==3.2.14
+graphql-core==3.3.2
     # via
     #   graphene
     #   graphql-relay
@@ -320,7 +320,7 @@ more-itertools==11.2.1 ; python_full_version >= '3.11' and platform_machine != '
     #   jaraco-functools
 moto==5.2.7
     # via rl-inventory (pyproject.toml)
-mpmath==1.3.0
+mpmath==1.4.1
     # via sympy
 msgpack==1.2.4
     # via cachecontrol
@@ -362,7 +362,7 @@ networkx==3.4.2 ; python_full_version < '3.11'
     # via
     #   cfn-lint
     #   torch
-networkx==3.6.1 ; python_full_version == '3.11.*'
+networkx==3.7 ; python_full_version == '3.11.*'
     # via
     #   cfn-lint
     #   torch
@@ -386,7 +386,7 @@ numpy==2.2.6 ; python_full_version < '3.11'
     #   sagemaker
     #   scipy
     #   stable-baselines3
-numpy==2.4.6 ; python_full_version == '3.11.*'
+numpy==2.5.5 ; python_full_version == '3.11.*'
     # via
     #   rl-inventory (pyproject.toml)
     #   contourpy
@@ -668,7 +668,7 @@ scipy==1.15.3 ; python_full_version < '3.11'
     # via
     #   rl-inventory (pyproject.toml)
     #   lightgbm
-scipy==1.17.1 ; python_full_version == '3.11.*'
+scipy==1.18.1 ; python_full_version == '3.11.*'
     # via
     #   rl-inventory (pyproject.toml)
     #   lightgbm
@@ -826,7 +826,7 @@ uvicorn==0.54.0 ; python_full_version < '3.11'
     # via sagemaker
 uvicorn==0.58.0 ; python_full_version >= '3.11'
     # via sagemaker
-virtualenv==21.14.5
+virtualenv==21.18.1
     # via pre-commit
 wcwidth==0.9.6
     # via prompt-toolkit
