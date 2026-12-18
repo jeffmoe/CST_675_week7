@@ -7,8 +7,9 @@ Walmart's M5 sales data is the running example. The design is in
 [docs/design/plan.md](docs/design/plan.md) and the course brief in
 [docs/design/assignment.md](docs/design/assignment.md).
 
-> **Status:** repository scaffold only. Configuration and the CLI skeleton exist; the
-> data pipeline, simulator, baselines, training and AWS steps are not implemented yet.
+> **Status:** configuration, CLI and the M5 data pipeline (`rl-inventory data ...`)
+> exist. De-censoring, the simulator, baselines, training and the AWS steps are not
+> implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -53,6 +54,23 @@ rl-inventory train --config configs/smoke.yaml --set env.floor=0.95 --set costs.
 | `make security` | bandit and pip-audit (needs network; not part of `check`) |
 | `make clean` | Remove caches, build output and `reports/` |
 
+## Data
+
+The M5 files come from Kaggle and need an API token in `~/.kaggle/kaggle.json` plus
+the competition rules accepted. Then:
+
+```bash
+rl-inventory data download   # data/raw/, verified against data/raw/MANIFEST.json
+rl-inventory data prepare    # partitioned Parquet in data/processed/
+rl-inventory data validate   # schema and invariant checks
+rl-inventory data sample     # stratified item sample (mode: smoke | sample | full)
+```
+
+[docs/data.md](docs/data.md) is the data card: source, terms, columns, processing rules
+and assumptions (one supplier per department). Data is never committed.
+
+## CI/CD
+
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
 described in [docs/ci-cd.md](docs/ci-cd.md).
 
@@ -64,7 +82,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | --- | --- | --- |
 | `rl_inventory.config` | Typed config, YAML loading and overrides | 2.3 to 2.7 |
 | `rl_inventory.cli` | `rl-inventory` entry point | all |
-| `rl_inventory.data` | M5 download, loading, train/holdout split | 1.3, 4.1 |
+| `rl_inventory.data` | M5 download, prepare, validate, sample, train/holdout split | 1.3, 2.2, 4.1 |
 | `rl_inventory.demand` | De-censoring and probabilistic demand model | 1.4, 4.1 |
 | `rl_inventory.env` | Simulator: decision cycle, allocation, smoothing, reward | 2.1 to 2.6 |
 | `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |

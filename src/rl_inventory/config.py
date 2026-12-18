@@ -9,11 +9,12 @@ for a modelling assumption.
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import logging
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, model_validator
@@ -131,11 +132,101 @@ class RLConfig(_Frozen):
     gamma: float = Field(gt=0, le=1)
 
 
-class DataConfig(_Frozen):
-    """Data preparation settings (plan Section 4.1)."""
+class KaggleConfig(_Frozen):
+    """Source of the raw M5 files (plan Section 1.3)."""
 
-    holdout_days: PositiveInt
+    competition: str = Field(min_length=1)
+    files: tuple[str, ...] = Field(min_length=1)
+
+    @property
+    def rules_url(self) -> str:
+        """Page where the competition rules must be accepted before downloading."""
+        return f"https://www.kaggle.com/competitions/{self.competition}/rules"
+
+
+class SplitConfig(_Frozen):
+    """Train and holdout date ranges, both inclusive (plan Section 4.1, step 4)."""
+
+    train_start: dt.date
+    train_end: dt.date
+    holdout_start: dt.date
+    holdout_end: dt.date
+
+    @model_validator(mode="after")
+    def _check_order(self) -> SplitConfig:
+        if self.train_start > self.train_end:
+            msg = "split.train_start must not be after split.train_end"
+            raise ValueError(msg)
+        if self.holdout_start > self.holdout_end:
+            msg = "split.holdout_start must not be after split.holdout_end"
+            raise ValueError(msg)
+        if self.train_end >= self.holdout_start:
+            msg = (
+                f"train and holdout overlap: train ends {self.train_end}, "
+                f"holdout starts {self.holdout_start}"
+            )
+            raise ValueError(msg)
+        return self
+
+    @property
+    def train_days(self) -> int:
+        """Number of calendar days in the training window."""
+        return (self.train_end - self.train_start).days + 1
+
+    @property
+    def holdout_days(self) -> int:
+        """Number of calendar days in the holdout window."""
+        return (self.holdout_end - self.holdout_start).days + 1
+
+
+class SampleConfig(_Frozen):
+    """Stratified item sample by category x velocity segment (plan Section 4.1)."""
+
+    mode: Literal["smoke", "sample", "full"]
+    n_items_per_stratum: PositiveInt
+    smoke_items_per_stratum: PositiveInt
+    seed: NonNegativeInt
+    velocity_thresholds: tuple[float, float] | None = Field(
+        description="(slow_max, medium_max) mean daily units; None = terciles of non-zero items."
+    )
+
+    @model_validator(mode="after")
+    def _check_thresholds(self) -> SampleConfig:
+        if self.velocity_thresholds is not None:
+            low, high = self.velocity_thresholds
+            if not 0 <= low < high:
+                msg = "velocity_thresholds must satisfy 0 <= slow_max < medium_max"
+                raise ValueError(msg)
+        return self
+
+    @property
+    def items_per_stratum(self) -> int | None:
+        """Items drawn per stratum for the active mode; None means every item (full)."""
+        if self.mode == "full":
+            return None
+        if self.mode == "smoke":
+            return self.smoke_items_per_stratum
+        return self.n_items_per_stratum
+
+
+class DataConfig(_Frozen):
+    """Data download, preparation and splitting settings (plan Sections 1.3, 2.2, 4.1)."""
+
+    raw_dir: Path
+    processed_dir: Path
+    kaggle: KaggleConfig
+    split: SplitConfig
+    price_change_window_weeks: PositiveInt
+    supplier_level: Literal["dept_id", "cat_id"] = Field(
+        description="Hierarchy level used as the supplier (M5 has no supplier data)."
+    )
+    sample: SampleConfig
     decensor_p_threshold: float = Field(gt=0, lt=1)
+
+    @property
+    def holdout_days(self) -> int:
+        """Length of the holdout window in days (365 in the base case)."""
+        return self.split.holdout_days
 
 
 class Config(_Frozen):

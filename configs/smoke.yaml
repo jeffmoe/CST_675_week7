@@ -5,4 +5,8 @@ env:
   episode_length: 28
 
 data:
-  holdout_days: 28
+  split:                        # 28-day holdout at the end of the data
+    train_end: 2016-04-24
+    holdout_start: 2016-04-25
+  sample:
+    mode: smoke

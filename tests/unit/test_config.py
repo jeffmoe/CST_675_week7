@@ -70,7 +70,22 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
 
     # Section 4.1
     assert cfg.data.holdout_days == 365
+    assert cfg.data.split.holdout_start.isoformat() == "2015-05-24"
+    assert cfg.data.split.holdout_end.isoformat() == "2016-05-22"
     assert cfg.data.decensor_p_threshold == 0.01
+
+    # Sections 1.3, 2.2 (data pipeline)
+    assert cfg.data.kaggle.competition == "m5-forecasting-accuracy"
+    assert cfg.data.kaggle.files == (
+        "calendar.csv",
+        "sell_prices.csv",
+        "sales_train_evaluation.csv",
+    )
+    assert cfg.data.supplier_level == "dept_id"
+    assert cfg.data.price_change_window_weeks == 4
+    assert cfg.data.sample.mode == "sample"
+    assert cfg.data.sample.velocity_thresholds is None
+    assert cfg.data.sample.items_per_stratum == cfg.data.sample.n_items_per_stratum
     assert isinstance(cfg.seed, int)
 
 
@@ -116,7 +131,17 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
         "env.smoothing.window_days=0",
         "rl.gamma=0",
         "rl.gamma=1.5",
-        "data.holdout_days=0",
+        "data.split.holdout_start=2015-05-01",
+        "data.split.train_start=2016-01-01",
+        "data.kaggle.files=[]",
+        "data.kaggle.competition=''",
+        "data.price_change_window_weeks=0",
+        "data.supplier_level=store_id",
+        "data.sample.mode=huge",
+        "data.sample.n_items_per_stratum=0",
+        "data.sample.seed=-1",
+        "data.sample.velocity_thresholds=[2, 1]",
+        "data.sample.velocity_thresholds=[-1, 1]",
         "data.decensor_p_threshold=1",
         "seed=-1",
         "env.unknown_key=1",
