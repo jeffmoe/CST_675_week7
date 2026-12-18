@@ -71,10 +71,12 @@ class World:
         panel: The world's pairs (an item x store grid).
         config: Simulator, rule and scenario settings.
         rng: Source of every draw of this world (scenarios and simulation).
-        randomize, shocks, demand_source, start, episode_length: As in
+        randomize, shocks, demand_source, start, episode_length, items_per_world: As in
             :class:`SharedPolicyVecEnv`.
 
     Attributes:
+        panel: Pairs of the running episode (all of ``full_panel`` unless
+            ``items_per_world`` is set).
         cap_lifted: Suppliers whose smoothing band is lifted; kept across episodes.
         episodes: Episodes started so far.
     """
@@ -94,8 +96,11 @@ class World:
         demand_source: DemandSource,
         start: int | None,
         episode_length: int | None,
+        items_per_world: int | None = None,
     ) -> None:
+        self.full_panel = panel
         self.panel = panel
+        self.items_per_world = items_per_world
         self.config = config
         self.rng = rng
         self.settings = settings
@@ -122,7 +127,11 @@ class World:
         return self._engine
 
     def new_episode(self) -> ObsArray:
-        """Draw a scenario, build the rules and engine, and return the first observation."""
+        """Draw items and a scenario, build the rules and engine; returns the first observation."""
+        if self.items_per_world is not None:
+            items = np.unique(self.full_panel.item_id)
+            chosen = self.rng.choice(items, size=self.items_per_world, replace=False)
+            self.panel = self.full_panel.select(np.isin(self.full_panel.item_id, chosen))
         self.scenario = draw_scenario(
             self.panel,
             self.config,
@@ -192,6 +201,8 @@ class SharedPolicyVecEnv(VecEnv):
         demand_source: ``model`` samples demand; ``replay`` replays history.
         start: Fixed start column for every world (evaluation); drawn when None.
         episode_length: Days per episode (default ``env.episode_length``).
+        items_per_world: If set, each world simulates this many items (at every store),
+            drawn afresh at each of its episodes; all items when None.
 
     The reward of a slot is its day's cost divided by ``mu * price`` and negated, as in
     :class:`~rl_inventory.env.single_env.SingleStoreItemEnv` (ADR-008).
@@ -209,15 +220,20 @@ class SharedPolicyVecEnv(VecEnv):
         demand_source: DemandSource = "model",
         start: int | None = None,
         episode_length: int | None = None,
+        items_per_world: int | None = None,
     ) -> None:
         if n_worlds < 1:
             msg = "n_worlds must be at least 1"
             raise ValueError(msg)
-        order, self.n_items, self.n_stores = grid_order(panel)
+        order, n_items, self.n_stores = grid_order(panel)
+        if items_per_world is not None and not 1 <= items_per_world <= n_items:
+            msg = f"items_per_world must lie in 1..{n_items}"
+            raise ValueError(msg)
+        self.n_items = n_items if items_per_world is None else items_per_world
         self.panel = panel.select(order)
         self.config = config
         self.n_worlds = n_worlds
-        self.n_pairs = self.panel.n_pairs
+        self.n_pairs = self.n_items * self.n_stores
         self.feature_spec: FeatureSpec = build_feature_spec(config)
         settings = EngineSettings.from_config(config)
         self.worlds = [
@@ -232,6 +248,7 @@ class SharedPolicyVecEnv(VecEnv):
                 demand_source=demand_source,
                 start=start,
                 episode_length=episode_length,
+                items_per_world=None if items_per_world == n_items else items_per_world,
             )
             for _ in range(n_worlds)
         ]
@@ -248,13 +265,13 @@ class SharedPolicyVecEnv(VecEnv):
 
     @property
     def item_ids(self) -> npt.NDArray[np.str_]:
-        """Item of each slot of a world, shape (n_pairs,)."""
-        return self.panel.item_id
+        """Item of each slot of world 0's running episode, shape (n_pairs,)."""
+        return self.worlds[0].panel.item_id
 
     @property
     def store_ids(self) -> npt.NDArray[np.str_]:
-        """Store of each slot of a world, shape (n_pairs,)."""
-        return self.panel.store_id
+        """Store of each slot of a world, shape (n_pairs,) (the same in every world)."""
+        return self.worlds[0].panel.store_id
 
     def slot(self, world: int, item: int, store: int) -> int:
         """Slot index of item ``item`` at store ``store`` in world ``world``."""

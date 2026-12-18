@@ -72,8 +72,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   window with common random numbers, joblib and a params cache keyed by config hash;
   K calibration by log-scale bisection on the median-velocity item; and
   `rl-inventory baselines calibrate-k | tune | simulate`.
+- PPO training in `rl_inventory.training`, run with `rl-inventory train --config
+  configs/ppo.yaml` or as the SageMaker entry point `python -m
+  rl_inventory.training.train`: SageMaker-style `--key value` hyperparameters and
+  `SM_*` folders; separate actor and critic, observation-only `VecNormalize`, linear
+  learning-rate decay; DQN as the plan 3.2 backup; a validation slice cut from the end
+  of the training window, keeping `best_model.zip` by cost at an equal or higher fill
+  rate; checkpoints that resume after a spot interruption; `reward_history.csv`, fixed
+  `METRIC`/`EVAL` log lines with CloudWatch metric definitions, TensorBoard logs; and
+  `rl-inventory plot-training <run_dir>` (`reward_over_time.png`,
+  `cost_and_fill_over_time.png`). `configs/ppo.yaml`, a smoke `training` section in
+  `configs/smoke.yaml`, and `docs/training.md`, which maps the brief's hyperparameters
+  to the project's. A slow learning-sanity test checks PPO against random and tuned
+  base-stock on deterministic demand.
 
 ### Changed
+
+- `SharedPolicyVecEnv` and `World` take `items_per_world`: each world-episode draws
+  that many items at random, so the VecEnv keeps a fixed size. New optional `training`
+  config section and `tensorboard` runtime dependency.
 
 - New `env` settings: `initial_cover_days`, `record_noise`, `observation`,
   `randomization`, `shocks` and `smoothing.warmup_days`. New `baselines` section

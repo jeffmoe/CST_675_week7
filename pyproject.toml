@@ -28,6 +28,7 @@ dependencies = [
     "pydantic>=2.6",
     "scipy>=1.11",
     "joblib>=1.3",
+    "tensorboard>=2.14",
     "gymnasium>=1.0",
     "stable-baselines3>=2.3",
     # CPU build: resolved from the PyTorch CPU index (see [tool.uv.sources]).

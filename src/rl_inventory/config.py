@@ -487,6 +487,88 @@ class BaselinesConfig(_Frozen):
     calibration: CalibrationConfig
 
 
+Schedule = Literal["constant", "linear"]
+
+
+class PPOConfig(_Frozen):
+    """PPO hyperparameters (plan 3.3); the discount is ``rl.gamma``."""
+
+    learning_rate: float = Field(gt=0, le=1)
+    learning_rate_schedule: Schedule = Field(description="linear decays to 0 at the end.")
+    gae_lambda: float = Field(gt=0, le=1)
+    n_steps: PositiveInt = Field(description="Steps collected per slot per update.")
+    batch_size: PositiveInt
+    n_epochs: PositiveInt
+    clip_range: float = Field(gt=0, lt=1)
+    ent_coef: float = Field(ge=0)
+    vf_coef: float = Field(ge=0)
+    max_grad_norm: float = Field(gt=0)
+    target_kl: float | None = Field(gt=0)
+    net_arch_pi: tuple[PositiveInt, ...] = Field(min_length=1, description="Actor layers.")
+    net_arch_vf: tuple[PositiveInt, ...] = Field(min_length=1, description="Critic layers.")
+
+
+class DQNConfig(_Frozen):
+    """DQN hyperparameters, the backup of plan 3.2; the discount is ``rl.gamma``."""
+
+    learning_rate: float = Field(gt=0, le=1)
+    learning_rate_schedule: Schedule
+    exploration_initial_eps: float = Field(ge=0, le=1)
+    exploration_final_eps: float = Field(ge=0, le=1)
+    exploration_fraction: float = Field(gt=0, le=1)
+    buffer_size: PositiveInt
+    learning_starts: NonNegativeInt
+    batch_size: PositiveInt
+    train_freq: PositiveInt
+    gradient_steps: PositiveInt
+    target_update_interval: PositiveInt
+    net_arch: tuple[PositiveInt, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check_eps(self) -> DQNConfig:
+        if self.exploration_final_eps > self.exploration_initial_eps:
+            msg = "exploration_final_eps must not exceed exploration_initial_eps"
+            raise ValueError(msg)
+        return self
+
+
+class WorldSettings(_Frozen):
+    """Layout of the shared-policy VecEnv (plan 3.3, 4.2)."""
+
+    n_worlds: PositiveInt
+    items_per_world: PositiveInt | None = Field(description="None = every item.")
+    normalize_observations: bool = Field(description="VecNormalize on observations only.")
+    clip_observations: float = Field(gt=0)
+
+
+class TrainingEvaluationConfig(_Frozen):
+    """Periodic evaluation on the end of the training window (never the holdout)."""
+
+    validation_days: PositiveInt = Field(description="Days cut from the end of training.")
+    eval_freq_timesteps: PositiveInt
+    n_episodes: PositiveInt
+    fill_rate_tolerance: float = Field(ge=0, le=1)
+
+
+class TrainingConfig(_Frozen):
+    """RL training run (plan Sections 3.2, 3.3 and 4.2); from ``configs/ppo.yaml``."""
+
+    algo: Literal["ppo", "dqn"]
+    total_timesteps: PositiveInt
+    seed: NonNegativeInt | None = Field(description="None = the top-level seed.")
+    device: Literal["cpu", "cuda", "auto"]
+    demand_source: Literal["model", "replay"]
+    checkpoint_freq_timesteps: PositiveInt
+    keep_checkpoints: PositiveInt
+    run_dir: Path = Field(description="Local default for model, output and checkpoints.")
+    figures_dir: Path
+    plot_rolling_window: PositiveInt
+    ppo: PPOConfig
+    dqn: DQNConfig
+    world: WorldSettings
+    evaluation: TrainingEvaluationConfig
+
+
 class Config(_Frozen):
     """Root configuration."""
 
@@ -497,6 +579,26 @@ class Config(_Frozen):
     data: DataConfig
     demand: DemandConfig
     baselines: BaselinesConfig
+    training: TrainingConfig | None = Field(
+        default=None, description="Set by configs/ppo.yaml or configs/smoke.yaml."
+    )
+
+    def require_training(self) -> TrainingConfig:
+        """The training section.
+
+        Raises:
+            ConfigError: If no training config was given.
+        """
+        if self.training is None:
+            msg = "no training settings: pass --config configs/ppo.yaml (or configs/smoke.yaml)"
+            raise ConfigError(msg)
+        return self.training
+
+    @property
+    def training_seed(self) -> int:
+        """``training.seed``, or the top-level seed when unset."""
+        t = self.require_training()
+        return self.seed if t.seed is None else t.seed
 
 
 def find_base_config(start: Path | None = None) -> Path:

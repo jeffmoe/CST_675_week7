@@ -1,0 +1,53 @@
+# RL training settings (plan Sections 3.2, 3.3 and 4.2), merged on top of configs/base.yaml:
+#   rl-inventory train --config configs/ppo.yaml [--set training.ppo.n_epochs=5 ...]
+# The discount factor is rl.gamma in base.yaml (0.99, plan 2.6), shared by PPO and DQN.
+# docs/training.md maps the course brief's example hyperparameters to these values.
+
+training:
+  algo: ppo                     # ppo (plan 3.3) or dqn (the plan 3.2 backup)
+  total_timesteps: 20000000     # slot-steps; one 365-day episode of every world = 934,400
+  seed: null                    # null = the top-level seed
+  device: auto                  # cpu, cuda or auto
+  demand_source: model          # sample demand from the model (replay = history)
+  checkpoint_freq_timesteps: 1000000
+  keep_checkpoints: 2           # older checkpoints are deleted (bounds S3 sync size)
+  run_dir: results/training     # local default for model/, output/ and checkpoints/
+  figures_dir: results/figures  # `rl-inventory plot-training` writes here
+  plot_rolling_window: 10       # episodes in the rolling mean of the reward plot
+  ppo:
+    learning_rate: 3.0e-4       # Adam default for PPO; the brief's 0.01 diverges
+    learning_rate_schedule: linear  # decays to 0 by total_timesteps
+    gae_lambda: 0.95
+    n_steps: 64                 # per slot: rollout = 64 * num_envs slot-steps
+    batch_size: 4096            # rollout 64 * 2560 = 163,840 = 40 minibatches
+    n_epochs: 10
+    clip_range: 0.2
+    ent_coef: 0.01              # entropy bonus: PPO's exploration (no epsilon)
+    vf_coef: 0.5
+    max_grad_norm: 0.5
+    target_kl: 0.02             # stop an update's epochs early past this KL
+    net_arch_pi: [256, 256]     # separate actor and critic networks
+    net_arch_vf: [256, 256]
+  dqn:                          # used only with algo: dqn
+    learning_rate: 1.0e-4
+    learning_rate_schedule: constant
+    exploration_initial_eps: 1.0  # the brief's epsilon
+    exploration_final_eps: 0.05
+    exploration_fraction: 0.2   # share of training over which epsilon decays
+    buffer_size: 1000000
+    learning_starts: 50000
+    batch_size: 256
+    train_freq: 4
+    gradient_steps: 1
+    target_update_interval: 10000
+    net_arch: [256, 256]
+  world:                        # num_envs = n_worlds * items_per_world * n_stores
+    n_worlds: 8                 # independent calendars, each its own scenario
+    items_per_world: 32         # drawn afresh each episode; 8 * 32 * 10 = 2560 slots
+    normalize_observations: true  # VecNormalize on observations; rewards already scaled
+    clip_observations: 10.0
+  evaluation:                   # validation slice: the last days of the training window
+    validation_days: 365
+    eval_freq_timesteps: 2000000
+    n_episodes: 1
+    fill_rate_tolerance: 0.0    # best model: lower cost at an equal or higher fill rate

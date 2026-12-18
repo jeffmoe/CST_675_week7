@@ -10,3 +10,52 @@ data:
     holdout_start: 2016-04-25
   sample:
     mode: smoke
+
+training:                       # a tiny world that trains in under 2 minutes on CPU
+  algo: ppo
+  total_timesteps: 38400        # 10 PPO updates of 3,840 slot-steps
+  seed: null
+  device: cpu
+  demand_source: model
+  checkpoint_freq_timesteps: 7680
+  keep_checkpoints: 2
+  run_dir: results/training/smoke
+  figures_dir: results/figures
+  plot_rolling_window: 5
+  ppo:
+    learning_rate: 1.0e-3       # higher than ppo.yaml: few updates in a smoke run
+    learning_rate_schedule: constant
+    gae_lambda: 0.95
+    n_steps: 64
+    batch_size: 960             # rollout 64 * 60 = 3,840 = 4 minibatches
+    n_epochs: 4
+    clip_range: 0.2
+    ent_coef: 0.01
+    vf_coef: 0.5
+    max_grad_norm: 0.5
+    target_kl: 0.02
+    net_arch_pi: [64, 64]
+    net_arch_vf: [64, 64]
+  dqn:
+    learning_rate: 1.0e-3
+    learning_rate_schedule: constant
+    exploration_initial_eps: 1.0
+    exploration_final_eps: 0.05
+    exploration_fraction: 0.5
+    buffer_size: 50000
+    learning_starts: 1000
+    batch_size: 256
+    train_freq: 4
+    gradient_steps: 1
+    target_update_interval: 1000
+    net_arch: [64, 64]
+  world:
+    n_worlds: 2
+    items_per_world: 3          # 2 * 3 * 10 stores = 60 slots
+    normalize_observations: true
+    clip_observations: 10.0
+  evaluation:
+    validation_days: 28
+    eval_freq_timesteps: 7680
+    n_episodes: 1
+    fill_rate_tolerance: 0.0
