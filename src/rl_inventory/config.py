@@ -48,6 +48,9 @@ class CostConfig(_Frozen):
         ge=0, description="K per order placed; None until calibrated."
     )
     fixed_order_cost_target_orders_per_week: float = Field(gt=0)
+    fixed_order_cost_stress_multipliers: tuple[float, ...] = Field(
+        min_length=1, description="Multiples of the calibrated K for stress runs."
+    )
     days_per_year: PositiveInt
 
     @model_validator(mode="after")
@@ -64,6 +67,13 @@ class CostConfig(_Frozen):
     def unit_cost_ratio(self) -> float:
         """Unit cost as a share of price, ``1 - gross_margin`` (0.76 in the base case)."""
         return 1.0 - self.gross_margin
+
+    @model_validator(mode="after")
+    def _check_stress(self) -> CostConfig:
+        if any(m <= 0 for m in self.fixed_order_cost_stress_multipliers):
+            msg = "fixed_order_cost_stress_multipliers must be positive"
+            raise ValueError(msg)
+        return self
 
     @property
     def is_order_cost_calibrated(self) -> bool:
@@ -392,6 +402,91 @@ class DemandConfig(_Frozen):
     gate_a: GateAConfig
 
 
+class GridConfig(_Frozen):
+    """An inclusive grid ``start, start + step, ..., stop`` in days of cover."""
+
+    start: float = Field(ge=0)
+    stop: float = Field(ge=0)
+    step: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> GridConfig:
+        if self.stop < self.start:
+            msg = "grid stop must not be below start"
+            raise ValueError(msg)
+        return self
+
+    def values(self) -> tuple[float, ...]:
+        """The grid points, rounded to 9 decimals so float steps land on round numbers."""
+        n = round((self.stop - self.start) / self.step + 1e-9)
+        return tuple(round(self.start + i * self.step, 9) for i in range(n + 1))
+
+
+class BaseStockGrid(_Frozen):
+    """Order-up-to levels ``S = z * mu`` searched for base-stock."""
+
+    target_days: GridConfig
+
+
+class SsGrid(_Frozen):
+    """Reorder points ``s`` and order-up-to levels ``S`` searched for (s,S), with s < S."""
+
+    reorder_days: GridConfig
+    target_days: GridConfig
+
+
+class CappedBaseStockGrid(_Frozen):
+    """Order-up-to levels and order caps ``r = c * mu`` searched for capped base-stock."""
+
+    target_days: GridConfig
+    cap_days: GridConfig
+
+
+class TuningConfig(_Frozen):
+    """Per-pair search of the baseline parameters (plan Section 3.4)."""
+
+    n_years: PositiveInt = Field(description="Simulated years per candidate.")
+    horizon_days: PositiveInt = Field(description="Days per simulated year.")
+    n_jobs: int = Field(description="joblib workers; -1 = all cores.")
+    chunk_slots: PositiveInt = Field(description="Most simulated slots per joblib task.")
+    base_stock: BaseStockGrid
+    ss: SsGrid
+    capped_base_stock: CappedBaseStockGrid
+
+    @model_validator(mode="after")
+    def _check_jobs(self) -> TuningConfig:
+        if self.n_jobs == 0 or self.n_jobs < -1:
+            msg = "n_jobs must be -1 or a positive number of workers"
+            raise ValueError(msg)
+        return self
+
+
+class CalibrationConfig(_Frozen):
+    """Bisection for the fixed order cost K (plan Section 2.7)."""
+
+    tolerance_orders_per_week: float = Field(gt=0)
+    k_bounds: tuple[float, float]
+    max_iterations: PositiveInt
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> CalibrationConfig:
+        lo, hi = self.k_bounds
+        if not 0 < lo < hi:
+            msg = "k_bounds must satisfy 0 < low < high"
+            raise ValueError(msg)
+        return self
+
+
+class BaselinesConfig(_Frozen):
+    """Baseline policies, their tuning and the K calibration (plan Sections 2.7, 3.4)."""
+
+    results_dir: Path
+    calibrated_path: Path
+    newsvendor_max_ratio: float = Field(gt=0, lt=1)
+    tuning: TuningConfig
+    calibration: CalibrationConfig
+
+
 class Config(_Frozen):
     """Root configuration."""
 
@@ -401,6 +496,7 @@ class Config(_Frozen):
     rl: RLConfig
     data: DataConfig
     demand: DemandConfig
+    baselines: BaselinesConfig
 
 
 def find_base_config(start: Path | None = None) -> Path:

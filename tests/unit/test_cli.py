@@ -24,7 +24,16 @@ from rl_inventory.cli import (
 from rl_inventory.data import schema
 from rl_inventory.data.download import DownloadReport, KaggleCredentialsError
 
-EXPECTED = ["data", "decensor", "demand", "train", "evaluate", "deploy", "teardown"]
+EXPECTED = [
+    "data",
+    "decensor",
+    "demand",
+    "baselines",
+    "train",
+    "evaluate",
+    "deploy",
+    "teardown",
+]
 STUBS = ["train", "evaluate", "deploy", "teardown"]
 ACTIONS = ["download", "prepare", "validate", "sample"]
 

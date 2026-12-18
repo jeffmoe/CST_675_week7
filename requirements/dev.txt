@@ -82,6 +82,7 @@ click==8.5.1
 cloudpickle==3.1.3
     # via
     #   gymnasium
+    #   joblib
     #   sagemaker
     #   stable-baselines3
 colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
@@ -230,6 +231,8 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
+joblib==1.6.0
+    # via rl-inventory (pyproject.toml)
 joserfc==1.7.7 ; python_full_version < '3.11'
     # via moto
 joserfc==1.8.0 ; python_full_version >= '3.11'

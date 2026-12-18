@@ -10,8 +10,8 @@ Walmart's M5 sales data is the running example. The design is in
 > **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`), the
 > demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
 > inventory simulator with its allocation and smoothing rules and a shared-policy
-> `VecEnv` (`rl_inventory.env`) exist. Baselines, training and the AWS steps are not
-> implemented yet.
+> `VecEnv` (`rl_inventory.env`) and the baseline policies (`rl-inventory baselines ...`)
+> exist. Training, evaluation and the AWS steps are not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -152,6 +152,27 @@ Choices the plan leaves open (rounding, starting stock, record noise, reward sca
 how the smoothing band spreads a drop and others) are recorded in
 [docs/design/decisions.md](docs/design/decisions.md).
 
+## Baselines
+
+`rl_inventory.policies` holds the four baselines of plan 3.4, behind one `Policy`
+interface that returns requested units: base-stock, (s,S), capped base-stock and a
+forecast newsvendor. `FallbackPolicy` is the tuned base-stock policy of plan 4.5.
+Every policy's orders pass through the same allocation and smoothing rules as PPO's
+(`InventoryEngine.step_quantities`).
+
+```bash
+rl-inventory baselines calibrate-k   # K so tuned (s,S) orders ~2x/week -> configs/calibrated.yaml
+rl-inventory baselines tune          # per-pair parameters -> results/baselines/params.parquet
+rl-inventory baselines simulate --policy ss --period holdout   # -> results/baselines/*.json
+```
+
+Tuning searches grids in days of cover (`baselines.tuning`) on the training window,
+with the same demand and lead-time draws for every candidate, and caches the result
+under a hash of the config and the demand paths. `tune` and `simulate` read K from
+`configs/calibrated.yaml` while `costs.fixed_order_cost` is null. On a smoke-sized
+synthetic panel (9 items x 10 stores), calibrate-k and tune together took about
+30 seconds on a laptop.
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -168,7 +189,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.data` | M5 download, prepare, validate, sample, train/holdout split | 1.3, 2.2, 4.1 |
 | `rl_inventory.demand` | De-censoring, probabilistic demand model and Gate A | 1.4, 4.1, 8 |
 | `rl_inventory.env` | Simulator, allocation and smoothing rules, shared-policy VecEnv | 2.1 to 2.7, 3.3, 4.2 |
-| `rl_inventory.policies` | Base-stock, (s,S), capped base-stock, newsvendor | 3.4 |
+| `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, domain randomisation | 3.3, 4.2 |
 | `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |
 | `rl_inventory.aws` | SageMaker training, deployment, teardown | assignment Steps 1 to 3 |

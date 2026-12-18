@@ -333,3 +333,113 @@ the report.
 against the 90% floor: covering mean lead-time demand ignores demand variance and late
 deliveries. The floor limits what allocation takes away; it does not guarantee a fill
 rate. The gap must be re-measured on M5 data before the proxy is used in reporting.
+
+## ADR-024: One policy interface; units and days of cover share the fixed rules
+
+**Decision.**
+
+- A `Policy` returns requested units per slot from the observation and a
+  `PolicyContext`: IP (recorded on-hand plus in transit), `mu_hat`, the forecast and
+  dispersion over the next `L + 1` days, `mu`, and the cost rates `h`, `m + g` and `K`.
+- `InventoryEngine.step_quantities(q)` takes units; `step(k)` turns days of cover into
+  units with the same function `DaysOfCoverPolicy` uses
+  (`policies.base.days_of_cover_quantities`). Both go through allocation and smoothing.
+- Baselines may order more than 21 days of cover. The 21-day limit of plan 4.5 bounds
+  the learned policy's action space; the baselines' grids stop at 21 days anyway.
+- A policy with `uses_observation = False` gets no observation, so tuning skips
+  building it.
+
+**Why.** PPO and the baselines must face identical rules for the comparison of plan 3.4
+to be fair. `rl_inventory.policies.base`.
+
+## ADR-025: The newsvendor uses moment matching over the base lead time
+
+**Context.** The forecast newsvendor orders up to a quantile of demand over `L + 1`
+days. Daily demand is negative binomial; a sum of negative binomials with different
+means has no closed form.
+
+**Decision.**
+
+- The sum is matched by one negative binomial with the same mean
+  `M = sum m_t` and variance `V = sum (m_t + alpha_t m_t^2)`, so
+  `alpha = (V - M) / M^2` (Poisson when `V <= M`). Monte Carlo was not used: it is slower
+  per decision and adds sampling noise to every order.
+- `L` is the base lead time, as for the allocation floor (ADR-018).
+- The critical ratio `(m + g) / (m + g + h)` uses the daily holding cost, as the
+  reward does, and is clipped at `baselines.newsvendor_max_ratio` (0.9999) so the
+  quantile stays finite.
+- The policy uses the demand model's dispersion; it does not know an episode's
+  randomized demand noise.
+
+**Why.** Moment matching is exact for one day (tested against `scipy.stats.nbinom`)
+and within one unit of a 200,000-draw Monte Carlo on a three-day test case.
+`rl_inventory.policies.baselines.nb_sum_quantile`.
+
+## ADR-026: Tuning with common random numbers in candidate worlds
+
+**Decision.**
+
+- Each simulated year (`baselines.tuning.n_years`, `horizon_days` days) starts at a
+  column drawn without replacement from the training window, in the base case (no
+  randomization or shocks).
+- Demand and lead-time delays are drawn once per year and shared by every candidate
+  (common random numbers). Record noise is switched off during tuning, since it would
+  draw from the engine's random stream.
+- The panel is copied once per candidate. Each copy's item and supplier ids are tagged,
+  so allocation and smoothing act within a copy, where every pair uses that candidate,
+  and never across copies. Each pair keeps the candidate with the lowest total raw cost
+  over the years; ties go to the earlier grid row.
+- Copies run in one vectorised engine, split into joblib tasks of at most
+  `chunk_slots` slots.
+
+**Why.** Common random numbers make cost differences come from the policy alone.
+Tuning each pair while its item's other stores use the same candidate keeps the
+warehouse and supplier rules in the loop without a joint search over every store's
+parameters, which would be too large. The interaction between different parameters at
+different stores is ignored. `rl_inventory.policies.tuning`.
+
+## ADR-027: How K is calibrated
+
+**Decision.**
+
+- The median-velocity item is the item whose mean `mu` across its stores is the lower
+  median over items. Its order frequency is the mean, over its stores, of the days with
+  units requested or shipped (ADR-021), per week, under (s,S) tuned at that K.
+- K is bisected on a log scale (geometric midpoints) inside
+  `baselines.calibration.k_bounds`, re-tuning (s,S) at each step with the same common
+  random numbers. It stops within `tolerance_orders_per_week` of the target, or after
+  `max_iterations` with the closest K found. If even the lowest K orders less often
+  than the target, the lowest K is returned (and the highest K in the opposite case),
+  with a warning.
+- The result goes to `configs/calibrated.yaml` as `costs.fixed_order_cost`, with the
+  config hash, item, achieved frequency, iterations and the stress values (0.5 K, 2 K
+  from `costs.fixed_order_cost_stress_multipliers`) as comments. It can be passed with
+  `--config`; `baselines tune` and `simulate` also read it when `costs.fixed_order_cost`
+  is null, and refuse to run when neither is set.
+
+**Why.** K is in currency per order and could be anywhere from cents to dollars, so a
+log scale needs fewer steps. `rl_inventory.policies.calibrate_k`.
+
+## ADR-028: Tuned parameters are cached by a hash of the config and the panel
+
+**Decision.** `results/baselines/params.parquet` holds one row per policy and pair, with
+`config_hash`: the first 16 hex digits of SHA-256 over the whole resolved config (K
+included) and the panel's ids, dates, forecasts, `mu` and prices. `baselines tune`
+computes only policies missing for that hash (or all with `force=True`); rows of other
+hashes are kept. `baselines simulate` reads the cache and never tunes.
+
+**Why.** Any change to a setting or to the demand model invalidates the tuning, and a
+rerun with the same inputs is free. Hashing the whole config may retune after a change
+that does not matter (a new `rl` setting, say); that is the safe direction.
+
+## ADR-029: Baseline simulation periods
+
+**Decision.** `baselines simulate --period train` runs one base-case episode of
+`env.episode_length` days from a start drawn in the training window with `config.seed`;
+`--period holdout` starts on `data.split.holdout_start` and runs for
+`env.episode_length` days or to the end of the holdout. Both sample demand from the
+model, with allocation and smoothing on. The metrics are those of
+`rl_inventory.env.metrics.world_metrics`.
+
+**Why.** It is the smallest run that reports what the validation gate (plan 4.3) will
+compare; the evaluation module will add paired runs and stress scenarios.

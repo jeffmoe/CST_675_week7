@@ -65,18 +65,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `terminal_observation`, per-world metrics (`rl_inventory.env.metrics`) and a floor
   proxy report (plan 2.7). Slow tests train PPO for two updates on it and time a
   365-day rollout of 3 worlds x 30 items x 10 stores.
+- Baseline policies in `rl_inventory.policies`: a `Policy` protocol returning units
+  with a `PolicyContext` (IP, forecasts, costs), `DaysOfCoverPolicy`, `BaseStock`,
+  `SsPolicy`, `CappedBaseStock`, `ForecastNewsvendor` (negative binomial lead-time
+  quantile by moment matching) and `FallbackPolicy`; per-pair tuning on the training
+  window with common random numbers, joblib and a params cache keyed by config hash;
+  K calibration by log-scale bisection on the median-velocity item; and
+  `rl-inventory baselines calibrate-k | tune | simulate`.
 
 ### Changed
 
 - New `env` settings: `initial_cover_days`, `record_noise`, `observation`,
-  `randomization`, `shocks` and `smoothing.warmup_days`. `demand_paths.parquet` now also carries the event
-  types and `price_change_vs_4wk`.
+  `randomization`, `shocks` and `smoothing.warmup_days`. New `baselines` section
+  (grids, tuning, calibration) and `costs.fixed_order_cost_stress_multipliers`.
+  `demand_paths.parquet` now also carries the event types and `price_change_vs_4wk`.
 - `data.holdout_days` is replaced by explicit `data.split` dates (train
   2011-01-29 to 2015-05-23, holdout 2015-05-24 to 2016-05-22); `holdout_days` remains
   as a derived property. New `data` settings: `raw_dir`, `processed_dir`, `kaggle`,
   `price_change_window_weeks`, `supplier_level` and `sample`.
 - `data.decensor_p_threshold` moves to `demand.censoring.p_threshold`, in a new
   `demand` config section (`results_dir`, `censoring`, `forecast`, `gate_a`).
+- `InventoryEngine.step_quantities` takes requested units, `policy_context()` exposes
+  what a policy may know, and `EngineInputs.fixed_delay` fixes lead-time delays.
+  `joblib` is a new runtime dependency.
 - `InventoryEngine` takes a `smooth=` hook after allocation; `AllocationContext` adds
   the recorded on-hand, item ids, lead-time demand and the cover limit; `EngineInputs`
   adds `item_id`; the trace records allocated units. The fixed order cost is charged
