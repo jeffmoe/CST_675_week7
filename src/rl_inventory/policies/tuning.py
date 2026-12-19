@@ -344,11 +344,16 @@ def config_hash(config: Config, panel: PairPanel) -> str:
     """Short hash of the config and panel: the cache key of tuned parameters.
 
     The ``training`` and ``evaluation`` sections do not change the tuning, so they are
-    left out: a different PPO setting or replication count reuses the cache.
+    left out: a different PPO setting or replication count reuses the cache. Nor do the
+    joblib worker count and chunk size, which only decide how the same candidates are
+    split across processes.
     """
-    payload = json.dumps(
-        config.model_dump(mode="json", exclude={"training", "evaluation"}), sort_keys=True
-    )
+    exclude: dict[str, Any] = {
+        "training": True,
+        "evaluation": True,
+        "baselines": {"tuning": {"n_jobs": True, "chunk_slots": True}},
+    }
+    payload = json.dumps(config.model_dump(mode="json", exclude=exclude), sort_keys=True)
     h = hashlib.sha256(payload.encode())
     h.update(panel_fingerprint(panel).encode())
     return h.hexdigest()[:16]

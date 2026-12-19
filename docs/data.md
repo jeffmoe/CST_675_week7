@@ -131,6 +131,17 @@ A sampled item is kept at all 10 stores, so the warehouse coupling between store
 Section 2.4) is preserved. The draw is reproducible: it depends only on the data and
 `data.sample.seed`.
 
+Only items on sale at every store for at least the last `data.sample.min_on_sale_days`
+(1,095) days of the training window are drawn. The simulator and the baseline tuner need
+a forecast for every pair on every day of an episode, and M5 has items that first sell
+late in the data, some inside the holdout year; one such item makes every episode start
+invalid. Training also holds back the last `training.evaluation.validation_days` (365)
+of the window, so the filter must cover that slice plus one 365-day episode and its 28
+days of history (758 days); the config rejects a shorter value. With 1,095 days, 1,451
+of the 3,049 items qualify, and a training episode can start on about 337 days. The
+velocity thresholds are still computed from the whole catalogue. Set the field to 0 to
+keep every item.
+
 ## Assumptions and known gaps
 
 | Assumption | Why | Where set |

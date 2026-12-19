@@ -96,6 +96,7 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
     assert cfg.data.price_change_window_weeks == 4
     assert cfg.data.sample.mode == "sample"
     assert cfg.data.sample.velocity_thresholds is None
+    assert cfg.data.sample.min_on_sale_days == 1095
     assert cfg.data.sample.items_per_stratum == cfg.data.sample.n_items_per_stratum
     assert isinstance(cfg.seed, int)
 
@@ -128,6 +129,18 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
     cfg = load_config(repo_root / "configs" / "smoke.yaml", base_path=base_config_path)
     assert cfg.env.episode_length < 365
     assert cfg.costs.holding_rate == 0.25  # untouched values come from base
+
+
+def test_on_sale_days_must_cover_the_training_validation_slice(
+    repo_root: Path, base_config_path: Path
+) -> None:
+    ppo = repo_root / "configs" / "ppo.yaml"
+    cfg = load_config(ppo, base_path=base_config_path)
+    assert cfg.data.sample.min_on_sale_days >= 365 + 365 + 28
+    with pytest.raises(ValidationError, match="need at least 758"):
+        load_config(ppo, overrides=["data.sample.min_on_sale_days=757"], base_path=base_config_path)
+    off = load_config(ppo, overrides=["data.sample.min_on_sale_days=0"], base_path=base_config_path)
+    assert off.data.sample.min_on_sale_days == 0
 
 
 # --- invalid values are rejected ----------------------------------------------
@@ -184,6 +197,8 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
         "data.sample.seed=-1",
         "data.sample.velocity_thresholds=[2, 1]",
         "data.sample.velocity_thresholds=[-1, 1]",
+        "data.sample.min_on_sale_days=-1",
+        "data.sample.min_on_sale_days=392",
         "demand.censoring.p_threshold=1",
         "demand.censoring.p_threshold=0",
         "demand.censoring.sensitivity_thresholds=[0.01, 1.5]",

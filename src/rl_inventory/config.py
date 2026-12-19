@@ -298,6 +298,12 @@ class SampleConfig(_Frozen):
     velocity_thresholds: tuple[float, float] | None = Field(
         description="(slow_max, medium_max) mean daily units; None = terciles of non-zero items."
     )
+    min_on_sale_days: NonNegativeInt = Field(
+        description=(
+            "Keep only items on sale at every store for at least this many days at the end "
+            "of the training window; 0 keeps every item."
+        )
+    )
 
     @model_validator(mode="after")
     def _check_thresholds(self) -> SampleConfig:
@@ -740,6 +746,26 @@ class Config(_Frozen):
     sagemaker: SageMakerConfig | None = Field(
         default=None, description="SageMaker training job settings (configs/base.yaml)."
     )
+
+    @model_validator(mode="after")
+    def _check_on_sale_days(self) -> Config:
+        days = self.data.sample.min_on_sale_days
+        if days == 0:
+            return self
+        history = max(self.env.observation.demand_windows)
+        needed = max(self.env.episode_length, self.baselines.tuning.horizon_days) + history
+        if self.training is not None:
+            needed = max(
+                needed,
+                self.training.evaluation.validation_days + self.env.episode_length + history,
+            )
+        if days < needed:
+            msg = (
+                f"data.sample.min_on_sale_days ({days}) is shorter than one episode with its "
+                f"history (and the training validation slice): need at least {needed}"
+            )
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _check_stress_lead_times(self) -> Config:

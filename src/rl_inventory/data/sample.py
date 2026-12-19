@@ -5,12 +5,19 @@ store-day it was on sale. Items are segmented into slow, medium and fast, then s
 within each ``cat_id`` x segment stratum. A sampled item is kept at every store, so the
 warehouse coupling between stores (plan Section 2.4) is preserved.
 
+The simulator and the baseline tuner need every pair to have a forecast on every day of
+an episode, so items launched late in the data (M5 has some that first sell inside the
+holdout year) are left out: with ``min_on_sale_days`` > 0, only items on sale at every
+store for at least that many days at the end of the training window are eligible. The
+velocity thresholds are still computed from the whole catalogue.
+
 The ``mode`` setting picks the size: ``smoke`` and ``sample`` draw a fixed number of
 items per stratum, ``full`` keeps every item.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 from pathlib import Path
@@ -43,18 +50,23 @@ def item_velocity(frame: pd.DataFrame, split: SplitConfig) -> pd.DataFrame:
 
     Returns:
         One row per item with training rows: ``item_id``, ``cat_id``, ``dept_id``,
-        ``total_sales``, ``store_days``, ``n_stores`` and ``velocity``.
+        ``total_sales``, ``store_days``, ``n_stores``, ``on_sale_from`` (the latest first
+        training day across its stores) and ``velocity``.
     """
     in_train = (frame["date"] >= pd.Timestamp(split.train_start)) & (
         frame["date"] <= pd.Timestamp(split.train_end)
     )
     train = frame.loc[in_train]
-    grouped = train.groupby(["item_id", "cat_id", "dept_id"], observed=True)
+    keys = ["item_id", "cat_id", "dept_id"]
+    grouped = train.groupby(keys, observed=True)
     out = grouped.agg(
         total_sales=("sales", "sum"),
         store_days=("sales", "size"),
         n_stores=("store_id", "nunique"),
     ).reset_index()
+    first = train.groupby([*keys, "store_id"], observed=True)["date"].min()
+    latest = first.groupby(level=keys, observed=True).max().rename("on_sale_from")
+    out = out.merge(latest.reset_index(), on=keys, how="left")
     return _finish_velocity(out)
 
 
@@ -72,7 +84,9 @@ def velocity_from_processed(processed_dir: Path, split: SplitConfig) -> pd.DataF
     for store in list_stores(processed_dir):
         frame = load_long(processed_dir, stores=[store], columns=cols)
         part = item_velocity(frame.assign(store_id=store), split)
-        parts.append(part[["item_id", "cat_id", "dept_id", "total_sales", "store_days"]])
+        parts.append(
+            part[["item_id", "cat_id", "dept_id", "total_sales", "store_days", "on_sale_from"]]
+        )
     if not parts:
         msg = f"no store partitions under {processed_dir}; run `rl-inventory data prepare`"
         raise SampleError(msg)
@@ -85,6 +99,7 @@ def velocity_from_processed(processed_dir: Path, split: SplitConfig) -> pd.DataF
             total_sales=("total_sales", "sum"),
             store_days=("store_days", "sum"),
             n_stores=("store_days", "size"),
+            on_sale_from=("on_sale_from", "max"),
         )
         .reset_index()
     )
@@ -147,21 +162,73 @@ def stratified_sample(
     return pd.concat(picks, ignore_index=True)
 
 
+def on_sale_cutoff(train_end: dt.date, min_on_sale_days: int) -> dt.date:
+    """Latest first on-sale date that still gives ``min_on_sale_days`` training days."""
+    return train_end - dt.timedelta(days=min_on_sale_days - 1)
+
+
+def eligible_items(
+    items: pd.DataFrame, *, cutoff: dt.date, n_stores: int | None = None
+) -> pd.DataFrame:
+    """Items on sale at every store from ``cutoff`` (or earlier) onwards.
+
+    Args:
+        items: Rows with ``on_sale_from`` and ``n_stores``.
+        cutoff: Latest allowed ``on_sale_from``.
+        n_stores: Total number of stores; items stocked at fewer are dropped.
+
+    Returns:
+        The eligible rows of ``items``.
+    """
+    keep = pd.to_datetime(items["on_sale_from"]) <= pd.Timestamp(cutoff)
+    if n_stores is not None:
+        keep &= items["n_stores"] >= n_stores
+    eligible: pd.DataFrame = items.loc[keep]
+    return eligible
+
+
 def build_sample(
-    velocity: pd.DataFrame, sample: SampleConfig, n_stores: int | None = None
+    velocity: pd.DataFrame,
+    sample: SampleConfig,
+    n_stores: int | None = None,
+    *,
+    train_end: dt.date | None = None,
 ) -> tuple[pd.DataFrame, tuple[float, float]]:
     """Segment items by velocity and draw the stratified sample for ``sample.mode``.
 
     Args:
         velocity: Output of :func:`item_velocity` or :func:`velocity_from_processed`.
-        sample: Mode, per-stratum counts, thresholds and seed.
-        n_stores: Total number of stores; items stocked at fewer are logged.
+        sample: Mode, per-stratum counts, thresholds, seed and on-sale filter.
+        n_stores: Total number of stores; items stocked at fewer are logged, and dropped
+            when the on-sale filter is on.
+        train_end: Last training day; the on-sale filter applies only when given and
+            ``sample.min_on_sale_days`` is positive.
 
     Returns:
         The sampled items with their ``segment``, and the thresholds used.
+
+    Raises:
+        SampleError: If the on-sale filter leaves no item.
     """
     thresholds = segment_thresholds(velocity["velocity"], sample.velocity_thresholds)
     items = velocity.assign(segment=assign_segments(velocity["velocity"], thresholds))
+    if train_end is not None and sample.min_on_sale_days > 0:
+        cutoff = on_sale_cutoff(train_end, sample.min_on_sale_days)
+        kept = eligible_items(items, cutoff=cutoff, n_stores=n_stores)
+        logger.info(
+            "%d of %d items on sale at every store since %s (min_on_sale_days=%d)",
+            len(kept),
+            len(items),
+            cutoff,
+            sample.min_on_sale_days,
+        )
+        if kept.empty:
+            msg = (
+                f"no item is on sale at every store since {cutoff}; lower "
+                "data.sample.min_on_sale_days or set it to 0"
+            )
+            raise SampleError(msg)
+        items = kept
     rng = np.random.default_rng(sample.seed)
     chosen = stratified_sample(items, sample.items_per_stratum, rng)
     if n_stores is not None:
@@ -197,16 +264,19 @@ def run_sample(data: DataConfig) -> pd.DataFrame:
     processed = data.processed_dir
     velocity = velocity_from_processed(processed, data.split)
     n_stores = len(list_stores(processed))
-    chosen, thresholds = build_sample(velocity, data.sample, n_stores)
+    chosen, thresholds = build_sample(
+        velocity, data.sample, n_stores, train_end=data.split.train_end
+    )
     out_dir = sample_dir(processed, data.sample.mode)
     out_dir.mkdir(parents=True, exist_ok=True)
-    chosen.to_parquet(out_dir / schema.SAMPLE_ITEMS_FILE, index=False)
+    chosen.drop(columns="on_sale_from").to_parquet(out_dir / schema.SAMPLE_ITEMS_FILE, index=False)
     summary = {
         "mode": data.sample.mode,
         "seed": data.sample.seed,
         "items_per_stratum": data.sample.items_per_stratum,
         "velocity_thresholds": list(thresholds),
         "thresholds_source": "config" if data.sample.velocity_thresholds else "terciles",
+        "min_on_sale_days": data.sample.min_on_sale_days,
         "n_items": len(chosen),
         "n_stores": n_stores,
         "n_series": len(chosen) * n_stores,

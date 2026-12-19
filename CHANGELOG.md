@@ -168,6 +168,18 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     notebooks;
   - a Notebook section in `docs/aws.md`, and ADR-043.
 
+### Fixed
+
+- `rl-inventory data sample` draws only items on sale at every store for the last
+  `data.sample.min_on_sale_days` (1,095) training days. On the real M5 data the sample
+  held items launched in 2015 and 2016, so `baselines tune` and PPO training found no
+  valid episode start. The config rejects a value shorter than the training validation
+  slice plus one episode and its history. Velocity thresholds still come from the whole
+  catalogue.
+- The tuned-baseline cache key leaves out `baselines.tuning.n_jobs` and `chunk_slots`,
+  so running `baselines tune` with fewer workers (to fit in memory) still matches the
+  cache that `evaluate` reads.
+
 ### Changed
 
 - `training_job.copy_code` builds the code bundle for both training and serving.
