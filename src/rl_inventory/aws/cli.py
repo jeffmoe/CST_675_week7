@@ -6,6 +6,10 @@
 * ``monitor --job NAME`` logs the status and spot saving, then saves and plots the
   CloudWatch metrics (:mod:`rl_inventory.aws.monitor`).
 * ``fetch --job NAME`` downloads the model and outputs to ``results/training/<job>/``.
+* ``deploy-eval --job NAME | --model-data s3://... --config <yaml> [--samples N]`` deploys
+  the policy to a real-time endpoint, checks its answers against the local model and
+  deletes the endpoint, its config and the model before returning
+  (:mod:`rl_inventory.aws.endpoint`). No command leaves an endpoint running.
 
 Each reads the profile, region and bucket from ``.env.aws`` (``--env-file``).
 """
@@ -19,10 +23,12 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from rl_inventory.aws import endpoint as ep
 from rl_inventory.aws import monitor as mon
 from rl_inventory.aws.common import DEFAULT_REGION, ENV_FILE, AwsError, make_session, read_env_file
 from rl_inventory.aws.training_job import LaunchArgs, launch, sagemaker_session
 from rl_inventory.config import ConfigError, load_config
+from rl_inventory.evaluation.runner import EvaluationError
 from rl_inventory.training.train import TrainingError
 
 logger = logging.getLogger(__name__)
@@ -75,6 +81,19 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--config", type=Path, default=None, help="for sagemaker.results_dir")
         if name == "monitor":
             sub.add_argument("--no-plot", dest="plot", action="store_false")
+
+    text = "Deploy the policy to an endpoint, check it against the local model, and delete it."
+    de = actions.add_parser(
+        "deploy-eval", parents=[common], help=text, description=f"{text} Nothing is left running."
+    )
+    source = de.add_mutually_exclusive_group(required=True)
+    source.add_argument("--job", help="completed training job whose model to serve")
+    source.add_argument("--model-data", help="s3://.../model.tar.gz to serve")
+    de.add_argument("--config", type=Path, required=True, help="config of the local holdout data")
+    de.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")
+    de.add_argument("--samples", type=int, default=None, help="default: endpoint.eval_samples")
+    de.add_argument("--instance-type", default=None, help="default: endpoint.instance_type")
+    de.add_argument("--run-id", default=None, help="results/endpoint/<run-id>/")
     return parser
 
 
@@ -94,6 +113,22 @@ def _run(ns: argparse.Namespace) -> int:
         )
         logger.info("job name: %s", result.job_name)
         return EXIT_OK
+    if ns.action == "deploy-eval":
+        evaluation = ep.deploy_eval(
+            ep.DeployEvalArgs(
+                config_path=ns.config,
+                overrides=tuple(ns.overrides),
+                job=ns.job,
+                model_data=ns.model_data,
+                samples=ns.samples,
+                instance_type=ns.instance_type,
+                run_id=ns.run_id,
+                env_file=ns.env_file,
+                profile=ns.profile,
+                region=ns.region,
+            )
+        )
+        return EXIT_OK if evaluation.parity else EXIT_FAILURE
     values = read_env_file(ns.env_file)
     region = ns.region or values.get("AWS_REGION") or DEFAULT_REGION
     profile = ns.profile or values.get("AWS_PROFILE") or None
@@ -125,6 +160,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ns = build_parser().parse_args(argv)
     try:
         return _run(ns)
-    except (AwsError, ConfigError, TrainingError, ValidationError) as exc:
+    except (
+        AwsError,
+        ConfigError,
+        TrainingError,
+        ValidationError,
+        EvaluationError,
+        FileNotFoundError,
+    ) as exc:
         logger.error("aws %s failed: %s", ns.action, exc)
         return EXIT_FAILURE

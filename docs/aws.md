@@ -373,12 +373,103 @@ Run `scripts/deprovision.sh --keep-data` when you stop for the day. It stops any
 running job and the notebook, and removes endpoints and models. It keeps the bucket
 with its data, outputs and checkpoints, so tomorrow's job can reuse the dataset.
 
+## Endpoint
+
+Brief Step 3 deploys the trained policy to a real-time endpoint. Here that is one
+command, which deploys, evaluates and deletes:
+
+```bash
+rl-inventory aws deploy-eval --job <training-job> --config configs/ppo.yaml --samples 200
+rl-inventory aws deploy-eval --model-data s3://<bucket>/output/<job>/output/model.tar.gz \
+    --config configs/ppo.yaml
+```
+
+There is deliberately no command that leaves an endpoint running.
+
+### What `deploy-eval` does
+
+1. It finds the job's `model.tar.gz` (the job must be `Completed`), downloads it to
+   `results/endpoint/<run>/model/` and loads it with the same `model_fn` the endpoint
+   uses.
+2. It draws `--samples` holdout records (default `sagemaker.endpoint.eval_samples`)
+   from the local demand paths. A share (`eval_stale_share`) gets a stale `as_of`, so
+   the base-stock fallback runs too. Those records need the tuned base-stock table from
+   `rl-inventory baselines tune`; without it no record is stale.
+3. It packages a serving bundle: `inference.py`, `src/rl_inventory` and a
+   `requirements.txt` pinned from the lock file, without torch. It then deploys a
+   `PyTorchModel` to `ml.m5.large` with one instance. This mirrors the brief's
+   `rl_estimator.deploy(initial_instance_count=1, instance_type="ml.m5.large")`. The
+   model, endpoint config and endpoint are all named
+   `rl-inventory-policy-YYYYmmdd-HHMMSS` and tagged `project=rl-inventory`.
+4. It sends the records in batches of `eval_batch_size`. Each answer must equal the
+   local handler's `k`, `order_qty` and `policy_used` (parity). It records latency p50
+   and p95, the error count and the endpoint's lifetime in
+   `results/endpoint/<run>/endpoint_eval.json`.
+5. `endpoint_session` deletes the endpoint, the endpoint config and the model in a
+   `finally` block, whatever happened: a failed deployment, an exception or Ctrl+C.
+   Each deletion is logged. If anything could not be deleted, the command exits 1 and
+   tells you to run `scripts/deprovision.sh`.
+
+The exit code is 0 only when parity holds.
+
+**Expected lifetime: about 8 to 15 minutes.**
+- Creation takes 5 to 10 minutes: the instance starts, the image is pulled and the
+  requirements are installed. The health check waits up to
+  `startup_timeout_seconds` (900).
+- 200 records in 4 requests take seconds.
+- Deletion takes 1 to 2 minutes.
+
+The measured value is `endpoint_lifetime_seconds` in `endpoint_eval.json`. Run
+`scripts/aws_status.sh` afterwards anyway.
+
+### Serving image
+
+The handlers run on the AWS PyTorch inference CPU image 2.6.0 with Python 3.12
+(`pytorch-inference:2.6.0-cpu-py312`). That is the last CPU inference image AWS
+published, and it is out of support (ADR-042). Torch comes from the image, and the rest
+is installed from the bundle's `requirements.txt` when the container starts.
+
+### Request and response
+
+`rl_inventory.aws.inference` documents the full schema. Its points:
+
+- **Request.** The body is `application/json` with `records`: one per store-item, with
+  `store_id`, `item_id`, `date`, `on_hand`, `in_transit`, `recent_demand` (the raw
+  window), `event_types`, `snap`, `price_change_vs_4wk`, `mu`, `mu_hat`, the supplier
+  statistics and `warehouse_fill_ratio`. The endpoint builds observations with the
+  simulator's own `ObservationBuilder`, so serving and training cannot drift.
+- **Errors (400).** Malformed input rejects the whole request with the record index
+  and field: unknown keys, wrong types, out-of-range values, ids outside the feature
+  vocabulary, or a wrong window length. A content type other than JSON gives 415.
+- **Fallback (plan 4.5).** A record with a missing policy input, or inputs older than
+  `evaluation.shock_detection.stale_after_days`, gets the tuned base-stock order from
+  its `base_stock_days`, with `policy_used: "fallback"` and a `fallback_reason`.
+- **Policy.** Every other record gets the deterministic `k` and
+  `order_qty = max(0, round(k * mu_hat - IP))`.
+- **`allocate: true`** applies the plan 2.4 rule to every item whose records cover
+  every store, and returns `shipped_qty`.
+- **Response.** It carries `model_version` and `feature_spec_hash`, so a caller can
+  tell which model answered.
+
+**Smoothing is not applied by the endpoint.** The supplier smoothing cap needs each
+supplier's last 14 days of orders. A stateless endpoint does not have them, so the cap
+runs in the ordering service that calls the endpoint, after the allocation.
+
+### Serverless would be cheaper
+
+The policy orders once a day. For one batch a day, [SageMaker Serverless
+Inference](https://docs.aws.amazon.com/sagemaker/latest/dg/serverless-endpoints.html)
+is the cheaper choice: it bills per request and per second of compute, and nothing
+while idle. A batch transform job would also work. This project uses a real-time
+`ml.m5.large` endpoint only because the brief asks for one, and keeps it up for minutes.
+
 ## Cost-safety checklist
 
 - [ ] Stop the notebook when you finish (Jupyter: *File > Shut Down*, or the console).
       The auto-stop is a backstop, not the plan.
-- [ ] Never leave an endpoint up. Call `predictor.delete_endpoint()` as soon as you have
-      the evaluation numbers, then check `scripts/aws_status.sh`.
+- [ ] Never leave an endpoint up. `rl-inventory aws deploy-eval` deletes its own. If you
+      deploy by hand, call `predictor.delete_endpoint()` as soon as you have the
+      numbers, then check `scripts/aws_status.sh`.
 - [ ] Use spot training: `use_spot_instances=True`, `max_wait`, and a
       `checkpoint_s3_uri` under `checkpoints/`. Set `max_run` so a stuck job ends.
 - [ ] Run `scripts/deprovision.sh` after each session (`--keep-data` if you will
@@ -426,5 +517,20 @@ All AWS tests run offline against moto, and CI never holds AWS credentials
   - every metric regex against the line `RewardHistoryCallback` actually logs.
 - `test_aws_monitor.py`: spot savings, status lines, safe extraction, fetch (moto S3),
   the metrics CSV and plot, and the `rl-inventory aws` CLI.
+- `test_aws_inference.py`, on a model trained in the test (or the local smoke model):
+  - the handler round trip `model_fn -> input_fn -> predict_fn -> output_fn`;
+  - observations, actions and orders equal the simulator's and the local policy's on
+    the same states;
+  - missing and stale inputs fall back to base-stock;
+  - malformed records give 400, other content types 415;
+  - `allocate: true` gives the same shipments as the allocation unit tests.
+- `test_aws_endpoint.py`:
+  - the serving bundle and the `PyTorchModel` arguments (the image resolves to
+    `pytorch-inference:2.6.0-cpu-py312`);
+  - `endpoint_session` deletes the endpoint, endpoint config and model when the body
+    raises, on Ctrl+C and after a failed deployment, with the SageMaker client mocked;
+  - parity, mismatches and errors in `evaluate_endpoint`;
+  - a full `deploy-eval` on moto S3, with a fake runtime that runs the local handler;
+  - the CLI.
 - `tests/integration/test_aws_training.py` (marked `aws`, opt-in with
   `RUN_AWS_TESTS=1`) launches the smoke job for real and waits for it.

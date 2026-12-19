@@ -667,6 +667,20 @@ class TrainingConfig(_Frozen):
     evaluation: TrainingEvaluationConfig
 
 
+class EndpointSettings(_Frozen):
+    """Real-time endpoint of ``rl-inventory aws deploy-eval`` (brief Step 3)."""
+
+    instance_type: str = Field(pattern=r"^ml\.[a-z0-9]+\.[a-z0-9]+$")
+    initial_instance_count: int = Field(ge=1, le=1, description="One instance; it is deleted.")
+    framework_version: str = Field(pattern=r"^[0-9]+\.[0-9]+(\.[0-9]+)?$")
+    py_version: str = Field(pattern=r"^py3[0-9]+$")
+    startup_timeout_seconds: int = Field(ge=60, le=3600)
+    eval_samples: PositiveInt
+    eval_batch_size: PositiveInt
+    eval_stale_share: float = Field(ge=0, le=1)
+    results_dir: Path
+
+
 class SageMakerConfig(_Frozen):
     """SageMaker training job settings for ``rl-inventory aws train`` (docs/aws.md)."""
 
@@ -683,6 +697,7 @@ class SageMakerConfig(_Frozen):
     image_tag: str = Field(min_length=1)
     metrics_period_seconds: PositiveInt
     results_dir: Path
+    endpoint: EndpointSettings
 
     @model_validator(mode="after")
     def _check(self) -> SageMakerConfig:

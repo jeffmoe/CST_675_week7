@@ -620,3 +620,44 @@ on the holdout.
   stay exactly as written.
 - To move to a newer image, change `sagemaker.image_tag` and `framework_version`. Then
   run the smoke job.
+
+## ADR-042: Serving image, request shape and fallback inputs for the endpoint
+
+**Finding (checked 2026-12-19, SDK 2.257.9).**
+- **No supported CPU inference image.** The Deep Learning Containers docs list PyTorch
+  Inference 2.6 as the last CPU inference image, out of support since 2026-06-30. The
+  Amazon Linux 2023 `pytorch:2.11` to `2.15` `-sagemaker` images are for training only.
+  The docs say "this image is not configured for serving" and point inference workloads
+  to the vLLM and Ray images
+  (<https://aws.github.io/deep-learning-containers/reference/available_images/>).
+- **The SDK knows the image.** The SDK's registry resolves `framework_version="2.6.0"`,
+  `py_version="py312"` to `pytorch-inference:2.6.0-cpu-py312`, which includes the
+  `sagemaker-pytorch-inference` toolkit.
+
+**Decision.**
+- **Image.** Serve with `PyTorchModel(entry_point="inference.py", framework_version="2.6.0",
+  py_version="py312")` on `ml.m5.large`. The settings live in `sagemaker.endpoint`.
+  Stable-Baselines3 and the rest come from the bundle's `requirements.txt` (numpy
+  pinned as well), as in training.
+- **Request shape.** Requests carry the raw `recent_demand` window, not the 7- and
+  28-day statistics. The endpoint computes them with the simulator's
+  `ObservationBuilder`, so the statistics have one definition.
+- **Model file.** `model_fn` serves `best_model.zip` with `best_vecnormalize.pkl` when
+  the run has them, and `model.zip` with `vecnormalize.pkl` otherwise. This is the same
+  choice `rl-inventory evaluate` makes, so the endpoint serves the model that passed
+  Gate B.
+- **Fallback inputs.** The fallback's tuned base-stock target comes in the record as
+  `base_stock_days`. The endpoint holds no baseline table, and the ordering service
+  that owns the table already knows it. A record that needs the fallback without one
+  is a 400, because there is no safe default.
+- **Smoothing** runs in the ordering service, not the endpoint (`docs/aws.md`).
+
+**Why.**
+- **A custom container is out of scope.** It would need a Dockerfile, ECR and its own
+  patching. The brief asks only for a deployed endpoint.
+- **Unpatched is acceptable here.** The image is unpatched, but `deploy-eval` keeps the
+  endpoint up for minutes and deletes it, and the endpoint takes only JSON numbers from
+  the caller's own account.
+- **Upgrading.** For production serving, build a custom image from the 2.15 training
+  image with the inference toolkit, or use serverless inference with that image. Then
+  change `sagemaker.endpoint.framework_version` and pass an `image_uri`.

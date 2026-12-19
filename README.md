@@ -14,8 +14,8 @@ Walmart's M5 sales data is the running example. The design is in
 > PPO training (`rl-inventory train`) and the holdout evaluation with stress tests and
 > Gate B (`rl-inventory evaluate`) and the minimal AWS footprint with provisioning and
 > teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) and SageMaker training
-> jobs (`rl-inventory aws train | monitor | fetch`) exist. Deployment to an endpoint is
-> not implemented yet.
+> jobs (`rl-inventory aws train | monitor | fetch`) and a deploy, evaluate and delete
+> run on a SageMaker endpoint (`rl-inventory aws deploy-eval`) exist.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -241,6 +241,15 @@ rl-inventory aws monitor --job <job>                           # status, spot sa
 rl-inventory aws fetch --job <job>                             # model and outputs locally
 ```
 
+Brief Step 3 deploys the policy to an `ml.m5.large` endpoint, checks that its answers
+equal the local model's, records latency, and deletes the endpoint, its config and the
+model in one command (about 8 to 15 minutes of endpoint time). Requests that lack inputs
+or are stale get the base-stock order instead (plan 4.5); see ADR-042.
+
+```bash
+rl-inventory aws deploy-eval --job <job> --config configs/ppo.yaml --samples 200
+```
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -260,7 +269,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
-| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring (deployment to come) | assignment Steps 1 to 3 |
+| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring; serving handlers and deploy-eval | assignment Steps 1 to 3 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
 (CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,
@@ -317,7 +326,8 @@ AWS's Deep Learning Containers docs list newer images that the SDK does not know
 - PyTorch 2.11 to 2.15 on Amazon Linux 2023, Python 3.12.
 
 Training jobs use `pytorch:2.15.0-cpu-amzn2023-sagemaker`, passed as a full
-`image_uri` (ADR-041). Target **Python 3.12** for SageMaker jobs.
+`image_uri` (ADR-041). The endpoint uses the inference image 2.6.0 with py312, the last
+CPU inference image (ADR-042). Target **Python 3.12** for SageMaker jobs.
 
 ## Contributing
 

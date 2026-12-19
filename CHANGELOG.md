@@ -136,9 +136,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `aws-actions/configure-aws-credentials`, pinned by SHA, and does nothing until it is
   configured.
 - An opt-in `aws`-marked test that launches the smoke job.
+- SageMaker serving and `rl-inventory aws deploy-eval` (`rl_inventory.aws.inference`,
+  `.endpoint`, `.serving_entry`):
+  - `model_fn`, `input_fn`, `predict_fn` and `output_fn` handlers. Requests are validated
+    with pydantic against the feature spec, and observations are built with the
+    simulator's `ObservationBuilder`;
+  - deterministic `k` and `order_qty` per record. Missing or stale inputs get the tuned
+    base-stock order with `policy_used: "fallback"` (plan 4.5), and malformed records
+    give a 400;
+  - optional `allocate: true` applies the plan 2.4 allocation rule per item and returns
+    `shipped_qty`. Smoothing stays in the ordering service;
+  - `deploy-eval` deploys a `PyTorchModel` to `ml.m5.large` with project tags, checks
+    parity with the local model on holdout records, and writes latency p50 and p95 and
+    errors to `results/endpoint/<run>/endpoint_eval.json`. `endpoint_session` always
+    deletes the endpoint, endpoint config and model, including on Ctrl+C;
+  - new `sagemaker.endpoint` config section. ADR-042 records the serving image choice.
 
 ### Changed
 
+- `training_job.copy_code` builds the code bundle for both training and serving.
 - `cd.yml`'s training placeholder now points to `train-sagemaker.yml`. The
   "What this means for the SDK" example in `docs/aws.md` now refers to the
   implementation.
