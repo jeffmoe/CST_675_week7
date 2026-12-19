@@ -20,7 +20,7 @@ ast-serialize==0.13.1
     # via mypy
 asttokens==3.0.2
     # via stack-data
-attrs==25.4.0
+attrs==26.1.0
     # via
     #   jsonschema
     #   jsonschema-path
