@@ -21,6 +21,9 @@ env:                            # Sections 2.1 to 2.5
   max_days_of_cover: 21         # action k in {0, ..., 21} (2.3)
   episode_length: 365           # simulated days per episode (4.2)
   spoilage: false               # no expiry (2.7); flagged as a FOODS limitation
+  transit_slots: 8              # in-transit pipeline length and observation slots; must
+                                # cover base lead time + longest delay in every scenario
+                                # (stress runs base lead time 4 + 3 days late = 7)
   lead_time:
     base_days: 2                # store lead time L (2.7)
     late_rate: 0.10             # share of orders that arrive late
@@ -111,6 +114,42 @@ demand:                         # Sections 1.4, 4.1 and 8 (Gate A); docs/demand.
     ks_max: 0.10                # daily distribution per velocity segment
     snap_uplift_abs_diff_max: 0.05
     snap_categories: [FOODS]    # categories whose SNAP-day uplift is gated
+
+evaluation:                     # Sections 4.3 to 4.5 and 7: `rl-inventory evaluate`;
+                                # the only code that touches the holdout year
+  results_dir: results/eval     # results/eval/<run_id>/; never committed
+  replications: 10              # holdout replications, common random numbers
+  confidence: 0.95              # two-sided t interval over replications
+  baselines: [base_stock, ss, capped_base_stock, newsvendor]
+  fill_rate_tolerance: 0.0      # Gate B: "equal or higher fill rate"
+  shock_detection:              # plan 4.4 and 4.5; pilot settings, not fixed numbers
+    interval: 0.80              # central forecast interval (10th to 90th percentile)
+    trigger_days: 5             # N consecutive days outside it -> fallback, cap lifted
+    recovery_days: 7            # M consecutive normal days -> back to the policy
+    stale_after_days: 1         # inputs older than this many days count as stale
+  stress:                       # one at a time from the base case (2.7); beta, K and the
+                                # floors come from costs.goodwill_beta_grid,
+                                # costs.fixed_order_cost_stress_multipliers and
+                                # env.floor_report_grid
+    holding_rate: [0.15, 0.40]
+    gross_margin: [0.14, 0.34]
+    late_rate: [0.05, 0.20]
+    base_lead_days: [1, 4]
+    warehouse_fill_rate: [0.85, 0.90, 0.95, 1.00]
+    smoothing_cap: [0.15, 0.40, null]  # null = no cap
+    shock_probability: 1.0      # "shocks on": every replication gets one shock
+    h4_warehouse_fill_rate: 0.85  # H4: this supply level combined with shocks on
+  explain:                      # permutation importance (plan Section 5)
+    n_states: 2000              # holdout states sampled
+    n_repeats: 3                # permutations per feature
+    top_k: 15
+  diagnostics:                  # thresholds of the summary's strengths and weaknesses
+    min_entropy_bits: 1.0       # below: the policy is close to one action
+    max_top_action_share: 0.8   # above: stuck on one action
+    max_share_at_max_k: 0.2     # above: hoarding at k = max_days_of_cover
+    hoarding_days_of_cover: 14.0  # mean days of cover held above this: hoarding
+  hypotheses:
+    h2_uniform_tolerance_pp: 2.0  # segment savings within this many points = uniform
 
 baselines:                      # Section 3.4 baselines, their tuning and K (2.7)
   results_dir: results/baselines  # params.parquet and simulation reports; never committed

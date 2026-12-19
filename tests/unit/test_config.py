@@ -100,6 +100,24 @@ def test_base_config_matches_plan(base_config_path: Path) -> None:
     assert isinstance(cfg.seed, int)
 
 
+def test_evaluation_config_matches_plan(base_config_path: Path) -> None:
+    cfg = load_config(base_path=base_config_path)
+    ev = cfg.evaluation
+    assert ev.replications == 10
+    assert ev.confidence == 0.95
+    assert ev.baselines == ("base_stock", "ss", "capped_base_stock", "newsvendor")
+    assert ev.shock_detection.interval == 0.80
+    assert ev.stress.holding_rate == (0.15, 0.40)
+    assert ev.stress.gross_margin == (0.14, 0.34)
+    assert ev.stress.late_rate == (0.05, 0.20)
+    assert ev.stress.base_lead_days == (1, 4)
+    assert ev.stress.warehouse_fill_rate == (0.85, 0.90, 0.95, 1.00)
+    assert ev.stress.smoothing_cap == (0.15, 0.40, None)
+    assert ev.explain.top_k == 15
+    assert cfg.env.transit_slots >= 4 + cfg.env.lead_time.late_delay_max_days
+    assert cfg.env.floor_report_grid == (0.90, 0.925, 0.95)
+
+
 def test_config_is_frozen(base_config_path: Path) -> None:
     cfg = load_config(base_path=base_config_path)
     with pytest.raises(ValidationError):
@@ -188,6 +206,33 @@ def test_smoke_config_loads(repo_root: Path, base_config_path: Path) -> None:
         "demand.gate_a.weekly_mape_max=0",
         "data.decensor_p_threshold=0.01",
         "seed=-1",
+        "env.transit_slots=0",
+        "env.transit_slots=3",
+        "evaluation.replications=0",
+        "evaluation.confidence=1",
+        "evaluation.baselines=[]",
+        "evaluation.baselines=[ss, ss]",
+        "evaluation.baselines=[fallback]",
+        "evaluation.fill_rate_tolerance=-0.1",
+        "evaluation.shock_detection.interval=1",
+        "evaluation.shock_detection.trigger_days=0",
+        "evaluation.shock_detection.recovery_days=0",
+        "evaluation.shock_detection.stale_after_days=-1",
+        "evaluation.stress.holding_rate=[1.5]",
+        "evaluation.stress.late_rate=[-0.1]",
+        "evaluation.stress.gross_margin=[1]",
+        "evaluation.stress.warehouse_fill_rate=[0]",
+        "evaluation.stress.smoothing_cap=[-0.1]",
+        "evaluation.stress.base_lead_days=[0]",
+        "evaluation.stress.base_lead_days=[7]",
+        "evaluation.stress.shock_probability=0",
+        "evaluation.stress.h4_warehouse_fill_rate=1.2",
+        "evaluation.explain.n_states=0",
+        "evaluation.explain.top_k=0",
+        "evaluation.diagnostics.max_top_action_share=0",
+        "evaluation.diagnostics.max_share_at_max_k=1.5",
+        "evaluation.diagnostics.hoarding_days_of_cover=0",
+        "evaluation.hypotheses.h2_uniform_tolerance_pp=-1",
         "env.unknown_key=1",
         "env.floor=high",
     ],

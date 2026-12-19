@@ -85,9 +85,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `configs/smoke.yaml`, and `docs/training.md`, which maps the brief's hyperparameters
   to the project's. A slow learning-sanity test checks PPO against random and tuned
   base-stock on deterministic demand.
+- Holdout evaluation in `rl_inventory.evaluation`, run with `rl-inventory evaluate
+  --model <path> --run-id <id> [--stress] [--replications R]`: PPO, PPO with the shock
+  fallback, the four tuned baselines and the Hybrid over R paired replications with
+  common random numbers; means and 95% t intervals for every metric and paired
+  differences against the best baseline. Metrics include cost and its parts,
+  cumulative reward, chain, per-store and worst-store fill rate, floor breaches and
+  shortfall events, orders per pair-week, the SNAP fill-rate gap per store, per-segment
+  results and action diagnostics. Also: the plan 2.7 one-at-a-time stress scenarios;
+  a shock detector (N days outside the forecast's 80% interval, or missing or stale
+  inputs, switch a pair to the fallback and lift its supplier's cap; M normal days
+  switch it back); Gate B per segment (`gate_b.json`, `hybrid_policy.csv`); H1 to H5
+  with measured numbers (`hypotheses.json`); permutation feature importance; ten
+  figures and an auto-generated `summary.md`; and `docs/evaluation.md` and ADR-035 to
+  ADR-040.
+- `rl_inventory.figure_style`: shared colour-blind-safe palette and axis style.
 
 ### Changed
 
+- The observation's in-transit slots are a fixed `env.transit_slots` (8) instead of
+  base lead time + longest delay, so a 4-day stress lead time keeps the network's input
+  size. New `evaluation` config section. The baseline tuning cache no longer depends
+  on the `training` or `evaluation` sections. The training plots use the shared style
+  and label their units.
 - `SharedPolicyVecEnv` and `World` take `items_per_world`: each world-episode draws
   that many items at random, so the VecEnv keeps a fixed size. New optional `training`
   config section and `tensorboard` runtime dependency.

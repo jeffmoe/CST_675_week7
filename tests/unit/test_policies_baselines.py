@@ -288,8 +288,8 @@ def test_fixed_delays_set_lead_times() -> None:
     delay[1, 0] = 2
     eng = ef.engine(dataclasses.replace(inputs, fixed_delay=delay), initial_on_hand=0)
     eng.step_quantities(np.array([5, 5]))
-    assert eng.pipeline[0].tolist() == [5, 0, 0, 0, 0]  # lead time 2: arrives tomorrow
-    assert eng.pipeline[1].tolist() == [0, 0, 5, 0, 0]  # lead time 2 + 2: in 3 days
+    assert eng.pipeline[0].tolist()[:5] == [5, 0, 0, 0, 0]  # lead time 2: arrives tomorrow
+    assert eng.pipeline[1].tolist()[:5] == [0, 0, 5, 0, 0]  # lead time 2 + 2: in 3 days
     assert eng.counters.orders_late == 1
     bad = dataclasses.replace(inputs, fixed_delay=np.full((2, 6), 9))
     with pytest.raises(EngineError, match="fixed delays"):

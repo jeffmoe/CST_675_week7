@@ -11,7 +11,7 @@ Features, in order:
 Name                        Meaning and scaling                                  Range
 ==========================  ===================================================  ===========
 ``on_hand``                 recorded on-hand after today's arrivals / mu         [0, clip]
-``transit_<j>``             units arriving in j days / mu, j = 1..max lead time  [0, clip]
+``transit_<j>``             units arriving in j days / mu, j = 1..transit_slots  [0, clip]
 ``demand_mean_<w>``         mean de-censored demand of the last w days / mu      [0, clip]
 ``demand_std_<w>``          sample std of the same days / mu                     [0, clip]
 ``weekday_sin/cos``         sin/cos of 2 pi weekday / 7 (Monday = 0)             [-1, 1]
@@ -23,8 +23,8 @@ Name                        Meaning and scaling                                 
 ``cat_<id>``                category one-hot                                     {0, 1}
 ``dept_<id>``               department one-hot                                   {0, 1}
 ``log_mu``                  natural log of mu                                    [-10, 10]
-``lead_time_mean``          supplier lead-time mean / max lead time              [0, 1]
-``lead_time_std``           supplier lead-time std / max lead time               [0, 1]
+``lead_time_mean``          supplier lead-time mean / transit_slots              [0, 1]
+``lead_time_std``           supplier lead-time std / transit_slots               [0, 1]
 ``on_time_rate``            supplier's share of on-time arrivals, recent window  [0, 1]
 ``warehouse_fill_ratio``    yesterday's allocated / requested units, chain-wide  [0, 1]
 ==========================  ===================================================  ===========
@@ -134,7 +134,7 @@ def build_feature_spec(config: Config) -> FeatureSpec:
     """Feature layout for the configured lead times, windows and the M5 vocabularies."""
     obs = config.env.observation
     clip = obs.scaled_clip
-    slots = config.env.max_lead_time_days
+    slots = config.env.transit_slots
     rows: list[tuple[str, str, float, float]] = [("on_hand", "units / mu", 0.0, clip)]
     rows += [(f"transit_{j}", "units / mu", 0.0, clip) for j in range(1, slots + 1)]
     for w in obs.demand_windows:
@@ -155,8 +155,8 @@ def build_feature_spec(config: Config) -> FeatureSpec:
     rows += [(f"dept_{s}", "one-hot", 0.0, 1.0) for s in schema.M5_DEPARTMENTS]
     rows += [
         ("log_mu", "log(units/day)", -LOG_MU_CLIP, LOG_MU_CLIP),
-        ("lead_time_mean", "days / max lead time", 0.0, 1.0),
-        ("lead_time_std", "days / max lead time", 0.0, 1.0),
+        ("lead_time_mean", "days / transit slots", 0.0, 1.0),
+        ("lead_time_std", "days / transit slots", 0.0, 1.0),
         ("on_time_rate", "share", 0.0, 1.0),
         ("warehouse_fill_ratio", "share", 0.0, 1.0),
     ]
