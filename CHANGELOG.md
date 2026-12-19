@@ -116,8 +116,32 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `docs/aws.md` covers the architecture, the IAM policy, provisioning, teardown and
   the cost-safety checklist. Tests for the template, provisioning, teardown and status
   use moto and mocks only.
+- SageMaker training jobs, `rl-inventory aws train | monitor | fetch`
+  (`rl_inventory.aws.training_job`, `.monitor`, `.cli`, `.sagemaker_entry`):
+  - the data channel is uploaded to `s3://<bucket>/data/<dataset_version>/`, and files
+    whose hash is already there are skipped;
+  - a code bundle holds only `src/`, `configs/` and a container `requirements.txt`
+    without torch;
+  - a PyTorch script-mode estimator runs on the AWS Amazon Linux 2023 PyTorch 2.15
+    CPU image, with managed spot, checkpoints in S3, project tags and CloudWatch
+    metric definitions;
+  - `monitor` reports the status and spot saving, saves the CloudWatch metrics to CSV
+    and plots reward from CloudWatch next to `reward_history.csv`;
+  - `fetch` downloads and safely extracts the model and outputs. ADR-041 records why
+    `RLEstimator` is not used.
+- `sagemaker:` section in `configs/base.yaml` (instance, spot, `max_run`/`max_wait`,
+  image), with tighter limits in `configs/smoke.yaml`.
+- Manual `.github/workflows/train-sagemaker.yml`: `workflow_dispatch` in the
+  `aws-training` environment. It uses GitHub OIDC through
+  `aws-actions/configure-aws-credentials`, pinned by SHA, and does nothing until it is
+  configured.
+- An opt-in `aws`-marked test that launches the smoke job.
 
 ### Changed
+
+- `cd.yml`'s training placeholder now points to `train-sagemaker.yml`. The
+  "What this means for the SDK" example in `docs/aws.md` now refers to the
+  implementation.
 
 - `scripts/deprovision.sh` runs the real teardown instead of printing manual
   commands. `rl-inventory teardown` calls the same module. New boto3-stubs extras

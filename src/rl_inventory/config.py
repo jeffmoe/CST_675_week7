@@ -667,6 +667,47 @@ class TrainingConfig(_Frozen):
     evaluation: TrainingEvaluationConfig
 
 
+class SageMakerConfig(_Frozen):
+    """SageMaker training job settings for ``rl-inventory aws train`` (docs/aws.md)."""
+
+    instance_type: str = Field(pattern=r"^ml\.[a-z0-9]+\.[a-z0-9]+$")
+    instance_count: int = Field(ge=1, le=1, description="Single-process SB3 training.")
+    use_spot_instances: bool
+    max_run_seconds: PositiveInt = Field(le=2_419_200, description="SageMaker cap: 28 days.")
+    max_wait_seconds: PositiveInt = Field(le=2_419_200)
+    volume_size_gb: PositiveInt
+    framework_version: str = Field(pattern=r"^[0-9]+\.[0-9]+(\.[0-9]+)?$")
+    py_version: str = Field(pattern=r"^py3[0-9]+$")
+    image_account: str = Field(pattern=r"^[0-9]{12}$")
+    image_repository: str = Field(min_length=1)
+    image_tag: str = Field(min_length=1)
+    metrics_period_seconds: PositiveInt
+    results_dir: Path
+
+    @model_validator(mode="after")
+    def _check(self) -> SageMakerConfig:
+        if self.use_spot_instances and self.max_wait_seconds < self.max_run_seconds:
+            msg = "sagemaker.max_wait_seconds must be at least max_run_seconds with spot"
+            raise ValueError(msg)
+        if not self.image_tag.startswith(self.framework_version):
+            msg = "sagemaker.image_tag must start with sagemaker.framework_version"
+            raise ValueError(msg)
+        return self
+
+    def image_uri(self, region: str) -> str:
+        """The training image in ``region``."""
+        return (
+            f"{self.image_account}.dkr.ecr.{region}.amazonaws.com/"
+            f"{self.image_repository}:{self.image_tag}"
+        )
+
+    @property
+    def python_version(self) -> str:
+        """``py312`` as ``3.12``."""
+        digits = self.py_version[2:]
+        return f"{digits[0]}.{digits[1:]}"
+
+
 class Config(_Frozen):
     """Root configuration."""
 
@@ -680,6 +721,9 @@ class Config(_Frozen):
     evaluation: EvaluationConfig
     training: TrainingConfig | None = Field(
         default=None, description="Set by configs/ppo.yaml or configs/smoke.yaml."
+    )
+    sagemaker: SageMakerConfig | None = Field(
+        default=None, description="SageMaker training job settings (configs/base.yaml)."
     )
 
     @model_validator(mode="after")
@@ -706,6 +750,17 @@ class Config(_Frozen):
             msg = "no training settings: pass --config configs/ppo.yaml (or configs/smoke.yaml)"
             raise ConfigError(msg)
         return self.training
+
+    def require_sagemaker(self) -> SageMakerConfig:
+        """The SageMaker section.
+
+        Raises:
+            ConfigError: If it is missing.
+        """
+        if self.sagemaker is None:
+            msg = "no sagemaker settings: add a sagemaker: section (see configs/base.yaml)"
+            raise ConfigError(msg)
+        return self.sagemaker
 
     @property
     def training_seed(self) -> int:

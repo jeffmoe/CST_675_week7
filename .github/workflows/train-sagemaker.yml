@@ -1,0 +1,128 @@
+# Manual SageMaker training launch (docs/aws.md, "Training from GitHub").
+#
+# - Runs only from the Actions tab (workflow_dispatch), in the `aws-training` environment.
+#   Add yourself as a required reviewer there, so every launch needs your approval.
+# - Authenticates through GitHub OIDC with the role from infra/stack.yaml
+#   (`--oidc` at provisioning). No access keys are stored anywhere.
+# - The role may only upload code to s3://<bucket>/code/, start and describe
+#   rl-inventory* training jobs, and pass the execution role. It cannot upload data, so
+#   upload the dataset once from your machine (`rl-inventory aws train --dry-run` prints
+#   its URI, a real run uploads it) and pass that URI as `data_uri`.
+# - Inert without setup: if the role ARN (secret or variable AWS_TRAINING_ROLE_ARN) or
+#   the variables RL_BUCKET, RL_EXECUTION_ROLE_ARN and AWS_REGION are missing, it logs a
+#   notice and succeeds without touching AWS.
+# - Starts the job with --no-wait and returns; follow it with
+#   `rl-inventory aws monitor --job <name>` locally.
+name: Train on SageMaker
+
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: Training config
+        type: choice
+        options: [smoke, ppo]
+        default: smoke
+      data_uri:
+        description: "Training channel, s3://<bucket>/data/<dataset_version>/ (already uploaded)"
+        type: string
+        required: true
+      instance_type:
+        description: Instance type (empty = sagemaker.instance_type in configs/base.yaml)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train-sagemaker
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+  SAGEMAKER_SUPPRESS_V2_WARNING: "1"
+  TORCH_CPU_INDEX: https://download.pytorch.org/whl/cpu
+
+jobs:
+  launch:
+    name: launch training job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: aws-training
+    permissions:
+      contents: read
+      id-token: write # OIDC token for configure-aws-credentials
+    steps:
+      - name: Check the AWS setup
+        id: gate
+        env:
+          ROLE_ARN: ${{ secrets.AWS_TRAINING_ROLE_ARN || vars.AWS_TRAINING_ROLE_ARN }}
+          RL_BUCKET: ${{ vars.RL_BUCKET }}
+          RL_EXECUTION_ROLE_ARN: ${{ vars.RL_EXECUTION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          DATA_URI: ${{ inputs.data_uri }}
+          INSTANCE_TYPE: ${{ inputs.instance_type }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROLE_ARN" ] || [ -z "$RL_BUCKET" ] || [ -z "$RL_EXECUTION_ROLE_ARN" ] || [ -z "$AWS_REGION" ]; then
+            echo "::notice::AWS training is not set up (AWS_TRAINING_ROLE_ARN, RL_BUCKET, RL_EXECUTION_ROLE_ARN, AWS_REGION); nothing to do."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$DATA_URI" in
+            "s3://$RL_BUCKET/data/"*) ;;
+            *) echo "::error::data_uri must start with s3://$RL_BUCKET/data/"; exit 1 ;;
+          esac
+          if [ -n "$INSTANCE_TYPE" ] && ! [[ "$INSTANCE_TYPE" =~ ^ml\.[a-z0-9]+\.[a-z0-9]+$ ]]; then
+            echo "::error::instance_type must look like ml.c5.xlarge"
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/runtime.txt
+
+      - name: Install the locked runtime dependencies
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          python -m pip install --extra-index-url "$TORCH_CPU_INDEX" -r requirements/runtime.txt
+          python -m pip install --no-deps -e .
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_TRAINING_ROLE_ARN || vars.AWS_TRAINING_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: rl-inventory-train-${{ github.run_id }}
+
+      - name: Start the training job (no wait)
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          RL_BUCKET: ${{ vars.RL_BUCKET }}
+          RL_EXECUTION_ROLE_ARN: ${{ vars.RL_EXECUTION_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          CONFIG: ${{ inputs.config }}
+          DATA_URI: ${{ inputs.data_uri }}
+          INSTANCE_TYPE: ${{ inputs.instance_type }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          printf 'AWS_REGION=%s\nRL_PROJECT=rl-inventory\nRL_BUCKET=%s\nRL_EXECUTION_ROLE_ARN=%s\n' \
+            "$AWS_REGION" "$RL_BUCKET" "$RL_EXECUTION_ROLE_ARN" > .env.aws
+          args=(aws train --config "configs/$CONFIG.yaml" --data-uri "$DATA_URI" --no-wait)
+          if [ -n "$INSTANCE_TYPE" ]; then
+            args+=(--instance-type "$INSTANCE_TYPE")
+          fi
+          rl-inventory "${args[@]}"

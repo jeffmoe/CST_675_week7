@@ -30,9 +30,11 @@ the full section. `train` also takes `--data-dir`, `--model-dir`, `--output-dir`
 `reward_history.csv` from `<run_dir>` or `<run_dir>/output` and writes to
 `training.figures_dir`, unless you pass `--out`.
 
-SageMaker runs `python -m rl_inventory.training.train` instead. It takes the same
-options plus every hyperparameter as `--key value`, because SageMaker passes them that
-way:
+SageMaker runs the same code through `train.py`, a shim at the root of the code bundle
+(`rl_inventory.aws.sagemaker_entry`). `rl-inventory aws train` builds the bundle and
+starts the job; see the Training section of `docs/aws.md`. Locally the same entry point
+is `python -m rl_inventory.training.train`. It takes the same options plus every
+hyperparameter as `--key value`, because SageMaker passes them that way:
 
 ```bash
 python -m rl_inventory.training.train --config configs/ppo.yaml \

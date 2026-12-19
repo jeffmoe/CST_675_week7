@@ -96,27 +96,15 @@ If the account already has a GitHub OIDC provider, pass its ARN with
 ### What this means for the SDK
 
 The role is narrow, so SageMaker SDK code must stay inside it:
+- every job, model and endpoint name starts with `rl-inventory`;
+- code, data, outputs and checkpoints go to the project bucket, not to the SDK's
+  default `sagemaker-<region>-<account>` bucket;
+- every resource carries the `project` tag.
+
+`rl_inventory.aws.training_job` builds the estimator that way (see [Training](#training)).
+For an endpoint, keep the same rules:
 
 ```python
-import sagemaker
-from sagemaker.pytorch import PyTorch
-
-session = sagemaker.Session(default_bucket=BUCKET)  # not sagemaker-<region>-<account>
-estimator = PyTorch(
-    entry_point="rl_inventory/training/train.py",
-    role=ROLE_ARN,
-    base_job_name="rl-inventory",  # names must start with the prefix
-    code_location=f"s3://{BUCKET}/code",
-    output_path=f"s3://{BUCKET}/output",
-    checkpoint_s3_uri=f"s3://{BUCKET}/checkpoints",
-    use_spot_instances=True,
-    max_run=3600,
-    max_wait=7200,
-    tags=[{"Key": "project", "Value": "rl-inventory"}],
-    sagemaker_session=session,
-    # framework_version, py_version, instance_type, ...
-)
-estimator.fit({"training": f"s3://{BUCKET}/data/"})
 predictor = estimator.deploy(1, "ml.m5.large", endpoint_name="rl-inventory-policy")
 # ... evaluate ...
 predictor.delete_endpoint()  # also deletes the endpoint config
@@ -221,6 +209,170 @@ This shows:
 
 It changes nothing.
 
+## Training
+
+### Estimator choice
+
+The brief suggests SageMaker's built-in RL support (`sagemaker.rl.RLEstimator`). That
+support is frozen:
+- its newest images are Ray 1.6.0 with PyTorch 1.8.1, and Coach 1.0.0;
+- the [container repository](https://github.com/aws/sagemaker-rl-container) has taken no
+  changes since April 2024;
+- the [RL guide](https://docs.aws.amazon.com/sagemaker/latest/dg/reinforcement-learning.html)
+  lists no current versions.
+
+Training therefore uses the AWS-managed **PyTorch** estimator in script mode, with
+Stable-Baselines3 installed from a `requirements.txt` and no custom container.
+
+The pinned v2 SDK knows PyTorch images only up to 2.8.0, which is out of patch support.
+So the job names the current
+[Amazon Linux 2023 CPU image](https://aws.github.io/deep-learning-containers/reference/available_images/)
+directly: `pytorch:2.15.0-cpu-amzn2023-sagemaker` (Python 3.12, supported until
+2027-12-07 per the
+[support policy](https://aws.github.io/deep-learning-containers/reference/support_policy/)).
+The full record is ADR-041 in `docs/design/decisions.md`.
+
+### What `rl-inventory aws train` does
+
+1. It reads `RL_BUCKET`, `RL_EXECUTION_ROLE_ARN`, `AWS_REGION` and `AWS_PROFILE` from
+   `.env.aws`. It stops with a message if the file is missing.
+2. It uploads the training channel to `s3://<bucket>/data/<dataset_version>/`:
+   - `demand_paths.parquet`;
+   - `calibrated.yaml` (K);
+   - `sample/items.parquet`;
+   - `MANIFEST.json` with each file's SHA-256.
+
+   The version defaults to `<sample mode>-<12 hex digits of the content hash>`. A file
+   whose hash is already stored on its S3 object is skipped, so a second launch
+   uploads nothing.
+3. It builds the code bundle (`source_dir`) in a temporary folder, with only these
+   files:
+   - `train.py`, a small shim that puts `src/` on the path and runs
+     `rl_inventory.training.train`;
+   - `src/rl_inventory`;
+   - `configs/*.yaml`, without `calibrated.yaml`, which comes with the data;
+   - `requirements.txt`.
+
+   Data, results, tests and notebooks never go in.
+4. It starts a `PyTorch` estimator with these settings:
+
+   | Setting | Value |
+   | --- | --- |
+   | `entry_point` | `train.py` |
+   | `instance_type`, `instance_count` | `ml.c5.xlarge`, 1 (change with `--instance-type`) |
+   | Spot | `use_spot_instances=True`; `max_run` and `max_wait` from `sagemaker:` in the config: 8 h and 12 h, or 30 min and 1 h for smoke |
+   | `checkpoint_s3_uri` | `s3://<bucket>/checkpoints/<job>` (expires after 14 days) |
+   | `output_path` | `s3://<bucket>/output` |
+   | `code_location` | `s3://<bucket>/code` |
+   | `base_job_name` | `rl-inventory-ppo`; the job is `rl-inventory-ppo-YYYYmmdd-HHMMSS` |
+   | Tags | `project=rl-inventory` |
+   | Hyperparameters | `config` plus the brief's knobs (`learning_rate`, `gamma`, `total_timesteps`, ...) from the resolved config, as strings |
+   | `metric_definitions` | The `METRIC`/`EVAL` regexes from `rl_inventory.training.callbacks` |
+
+   It then calls `estimator.fit({"training": s3_uri}, wait=..., logs=...)`, as the
+   brief describes.
+
+A spot interruption resumes from the newest complete checkpoint (`docs/training.md`).
+
+### Commands
+
+Smoke job first. It checks the whole path for a few minutes of billing:
+
+```bash
+rl-inventory aws train --config configs/smoke.yaml --dry-run   # no AWS calls: prints the plan
+rl-inventory aws train --config configs/smoke.yaml             # uploads, starts, streams logs
+rl-inventory aws monitor --job <job-name>
+rl-inventory aws fetch --job <job-name>                        # results/training/<job>/
+scripts/deprovision.sh --keep-data                             # between sessions
+```
+
+Then the full job, started without waiting:
+
+```bash
+rl-inventory aws train --config configs/ppo.yaml --no-wait
+rl-inventory aws monitor --job <job-name>      # repeat while it runs
+rl-inventory aws fetch --job <job-name>
+rl-inventory plot-training results/training/<job-name>
+```
+
+Hyperparameters work as for local training:
+- `--set ent_coef=0.005` or `--set training.ppo.ent_coef=0.005`;
+- `--set gamma=0.95` for the brief's discount.
+
+`--set sagemaker.max_run_seconds=36000` changes a job setting and is not passed to the
+container. `--data-uri s3://.../data/<version>/` reuses an uploaded dataset and uploads
+nothing.
+
+**Expected duration of the smoke job.** This is an estimate: replace it with what your
+first run shows.
+
+| Phase | Time |
+| --- | --- |
+| Waiting for spot capacity and starting the instance | about 2 to 5 min |
+| Pulling the image (several GB) and installing `requirements.txt` | about 2 to 4 min |
+| Training: 38,400 timesteps, about 10 s on a laptop CPU | under 1 min |
+| Uploading `model.tar.gz` and `output.tar.gz` | under 1 min |
+
+That is about 5 to 10 minutes in all, with less of it billable. `monitor` prints the
+billable seconds and the spot saving.
+
+The full job runs 20M timesteps. Project its length from the first `EVAL` lines in the
+log (2M timesteps apart). If it would pass `max_run`, raise
+`sagemaker.max_run_seconds` or lower `total_timesteps`.
+
+### Reading the CloudWatch metrics
+
+- **Where the metrics come from.** SageMaker applies the `metric_definitions` to the
+  job's log. Every finished world-episode logs a `METRIC episode=... reward=... cost=...
+  fill_rate=... worst_fill=... breaches=...` line, and every validation run logs an
+  `EVAL ...` line. CloudWatch stores the results as `train:reward`, `train:cost`,
+  `train:fill_rate`, `train:worst_fill_rate`, `train:floor_breaches`, `train:episode`
+  and `validation:*`, in the `/aws/sagemaker/TrainingJobs` namespace with dimension
+  `TrainingJobName`.
+- **In the console.** Open the job in the SageMaker console (`monitor` prints the link)
+  and look under *Monitor > Algorithm metrics*. CloudWatch shows per-minute averages,
+  so several episodes in one minute become one point.
+- **`rl-inventory aws monitor` writes two files:**
+  - `results/training/<job>/cloudwatch_metrics.csv`, with `timestamp` in seconds since
+    the start, `metric_name` and `value`;
+  - `figures/reward_cloudwatch_vs_history.png`. Its left panel is CloudWatch's
+    `train:reward` over minutes. Its right panel is `reward_history.csv` per episode,
+    from `output.tar.gz`, which `monitor` downloads once the job has completed.
+- **What a good run looks like.**
+  - `train:reward` rises and then flattens.
+  - `train:fill_rate` stays near or above 0.9.
+  - `validation:cost` falls at a stable `validation:fill_rate`.
+  - Watch for the failure mode described in `docs/training.md`: reward falling while the
+    fill rate stays at 1.0 means the policy is hoarding.
+- **Logs.** The log group is `/aws/sagemaker/TrainingJobs`, with streams
+  `<job>/algo-1-<timestamp>`. `monitor` prints a direct link.
+
+### Training from GitHub (optional)
+
+`.github/workflows/train-sagemaker.yml` starts a job from the Actions tab
+(`workflow_dispatch`). Setup:
+
+1. Provision with `--oidc --github-repo <owner>/<repo>`.
+2. In the repository settings, create the environment `aws-training`. Add yourself as
+   a required reviewer, so every run waits for your approval.
+3. In that environment, set the secret or variable `AWS_TRAINING_ROLE_ARN` to
+   `RL_OIDC_ROLE_ARN` from `.env.aws`. Also set the variables `RL_BUCKET`,
+   `RL_EXECUTION_ROLE_ARN` and `AWS_REGION`.
+
+Until these values are set, the workflow logs a notice and does nothing.
+
+The OIDC role cannot upload data, so upload the dataset from your machine first: a
+local `aws train` run does it. Then pass the `s3://<bucket>/data/<version>/` URI as the
+`data_uri` input. The workflow assumes the role with
+`aws-actions/configure-aws-credentials` (pinned by commit SHA) and runs
+`rl-inventory aws train ... --no-wait`. Follow the job locally with `aws monitor`.
+
+### Between sessions
+
+Run `scripts/deprovision.sh --keep-data` when you stop for the day. It stops any
+running job and the notebook, and removes endpoints and models. It keeps the bucket
+with its data, outputs and checkpoints, so tomorrow's job can reuse the dataset.
+
 ## Cost-safety checklist
 
 - [ ] Stop the notebook when you finish (Jupyter: *File > Shut Down*, or the console).
@@ -263,3 +415,16 @@ All AWS tests run offline against moto, and CI never holds AWS credentials
   - `.env.aws`, log retention.
 - `test_aws_status.py`: the status lines, and the three bash wrappers (shellcheck,
   `--help`).
+- `test_aws_training_job.py`:
+  - `.env.aws` handling;
+  - the dataset files, and skip-on-same-hash uploads (moto S3);
+  - the container requirements and what the code bundle includes and excludes;
+  - that the bundle's `train.py` runs;
+  - that the hyperparameters rebuild the same config inside the bundle;
+  - the estimator arguments for the smoke and full configs, with a mocked
+    `sagemaker.Session`;
+  - every metric regex against the line `RewardHistoryCallback` actually logs.
+- `test_aws_monitor.py`: spot savings, status lines, safe extraction, fetch (moto S3),
+  the metrics CSV and plot, and the `rl-inventory aws` CLI.
+- `tests/integration/test_aws_training.py` (marked `aws`, opt-in with
+  `RUN_AWS_TESTS=1`) launches the smoke job for real and waits for it.

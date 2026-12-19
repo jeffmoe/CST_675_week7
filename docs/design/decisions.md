@@ -573,3 +573,50 @@ sample's velocity thresholds, else terciles.
 happens by chance about once in 3,000 pair-days; 7 days covers a typical weekly cycle
 before trusting the policy again. Both are pilot settings in config. They are not tuned
 on the holdout.
+
+## ADR-041: SageMaker training uses the PyTorch estimator, not RLEstimator
+
+**Finding (checked 2026-12-19, SDK 2.257.9).**
+- **RLEstimator is frozen.** `sagemaker.rl.RLEstimator` still ships in the pinned SDK,
+  but its newest toolkit images are Ray 1.6.0 (PyTorch 1.8.1 or TensorFlow 2.5) and
+  Coach 1.0.0 (TensorFlow 1.12). `RAY_LATEST_VERSION` is `"1.6.0"` in
+  `sagemaker/rl/estimator.py`.
+- **The RL container repository takes no changes.** Its README says: "As of April
+  2024, SageMaker RL containers no longer accepts new pull requests"
+  (<https://github.com/aws/sagemaker-rl-container>).
+- **The RL guide gives no maintenance status.** It still lists Coach and Ray RLlib, but
+  no versions
+  (<https://docs.aws.amazon.com/sagemaker/latest/dg/reinforcement-learning.html>).
+- **The SDK's newest PyTorch image is out of support.** The SDK's
+  `image_uri_config/pytorch.json` stops at PyTorch 2.8.0, whose patch support ended on
+  2026-08-06. AWS now publishes Amazon Linux 2023 PyTorch images in the `pytorch`
+  repository, 2.11 to 2.15, with Python 3.12. The `*-sagemaker` variants bundle the
+  `sagemaker-pytorch-training` toolkit for script-mode training jobs. 2.15 is supported
+  until 2027-12-07. AWS recommends moving off the Ubuntu 2.8 to 2.10 images because they
+  cannot be fully patched:
+  - <https://aws.github.io/deep-learning-containers/reference/available_images/>
+  - <https://aws.github.io/deep-learning-containers/reference/support_policy/>
+  - <https://aws.github.io/deep-learning-containers/pytorch/deployment/sagemaker/>
+
+**Decision.**
+- **Estimator.** Train with `sagemaker.pytorch.PyTorch` in script mode on the
+  AWS-managed image `763104351884.dkr.ecr.<region>.amazonaws.com/pytorch:2.15.0-cpu-amzn2023-sagemaker`.
+  `image_uri` is passed in full, and `framework_version` "2.15.0" and `py_version`
+  "py312" are set to match. Every value lives in the `sagemaker:` section of
+  `configs/base.yaml`.
+- **Dependencies.** Stable-Baselines3 and the other runtime packages are installed from
+  a `requirements.txt` in the code bundle. It is pinned from `requirements/runtime.txt`
+  and leaves torch out, because the image has it.
+- **No custom container.**
+- **CPU instance.** The default is `ml.c5.xlarge`: the policy is a small MLP, and the
+  simulator is numpy.
+
+**Why.**
+- RLEstimator's images would pin the project to Python 3.6 or 3.7 and to libraries
+  from 2021. They also cannot run Stable-Baselines3 2.x or gymnasium 1.x, which this
+  code needs.
+- The framework image is maintained and patched, and script mode needs no Dockerfile.
+- The brief's `estimator.fit({"training": s3_uri})` and `estimator.deploy(...)` calls
+  stay exactly as written.
+- To move to a newer image, change `sagemaker.image_tag` and `framework_version`. Then
+  run the smoke job.

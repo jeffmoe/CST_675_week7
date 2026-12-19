@@ -442,6 +442,7 @@ packageurl-python==0.17.6
     # via cyclonedx-python-lib
 packaging==24.2
     # via
+    #   rl-inventory (pyproject.toml)
     #   build
     #   ipykernel
     #   jupytext

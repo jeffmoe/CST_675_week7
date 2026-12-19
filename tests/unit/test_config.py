@@ -378,3 +378,45 @@ def test_find_base_config_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.delenv(BASE_CONFIG_ENV_VAR, raising=False)
     with pytest.raises(ConfigError, match="could not find"):
         find_base_config(tmp_path)
+
+
+# --- sagemaker ------------------------------------------------------------------------
+
+
+def test_sagemaker_section(base_config_path: Path) -> None:
+    sm = load_config(base_path=base_config_path).require_sagemaker()
+    assert sm.instance_type == "ml.c5.xlarge"
+    assert sm.instance_count == 1
+    assert sm.use_spot_instances
+    assert sm.max_wait_seconds >= sm.max_run_seconds
+    assert sm.python_version == "3.12"
+    assert sm.image_uri("eu-west-1") == (
+        "763104351884.dkr.ecr.eu-west-1.amazonaws.com/pytorch:2.15.0-cpu-amzn2023-sagemaker"
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "sagemaker.max_wait_seconds=60",
+        "sagemaker.image_tag=2.8.0-cpu-py312",
+        "sagemaker.instance_count=2",
+        "sagemaker.instance_type=c5.xlarge",
+        "sagemaker.max_run_seconds=2419201",
+        "sagemaker.py_version=3.12",
+    ],
+)
+def test_sagemaker_bounds(base_data: dict[str, Any], override: str) -> None:
+    with pytest.raises(ValidationError):
+        Config.model_validate(_with(base_data, override))
+
+
+def test_spot_off_needs_no_wait(base_data: dict[str, Any]) -> None:
+    data = _with(base_data, "sagemaker.use_spot_instances=false", "sagemaker.max_wait_seconds=60")
+    assert not Config.model_validate(data).require_sagemaker().use_spot_instances
+
+
+def test_missing_sagemaker_section(base_data: dict[str, Any]) -> None:
+    data = {k: v for k, v in base_data.items() if k != "sagemaker"}
+    with pytest.raises(ConfigError, match="sagemaker"):
+        Config.model_validate(data).require_sagemaker()

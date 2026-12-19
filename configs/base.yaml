@@ -172,3 +172,20 @@ baselines:                      # Section 3.4 baselines, their tuning and K (2.7
     tolerance_orders_per_week: 0.1
     k_bounds: [0.01, 100.0]     # currency per order; bisected on a log scale
     max_iterations: 30
+
+sagemaker:                      # `rl-inventory aws train`; docs/aws.md and ADR-041
+  instance_type: ml.c5.xlarge   # 4 vCPU: enough for an MLP policy and a numpy simulator
+  instance_count: 1             # one process; SB3 PPO does not distribute
+  use_spot_instances: true      # managed spot; resumes from checkpoints/<job> if reclaimed
+  max_run_seconds: 28800        # 8 h cap on training time
+  max_wait_seconds: 43200       # 12 h cap on training plus waiting for spot capacity
+  volume_size_gb: 10            # image, pip packages, data channel and checkpoints
+  # AWS-managed PyTorch training image (Amazon Linux 2023, CPU, Python 3.12). The v2 SDK
+  # only knows images up to 2.8.0 (end of patch 2026-08-06), so the URI is given in full.
+  framework_version: "2.15.0"
+  py_version: py312
+  image_account: "763104351884"
+  image_repository: pytorch
+  image_tag: 2.15.0-cpu-amzn2023-sagemaker
+  metrics_period_seconds: 60    # CloudWatch aggregation of the METRIC lines
+  results_dir: results/training # `aws monitor` and `aws fetch` write <results_dir>/<job>/
