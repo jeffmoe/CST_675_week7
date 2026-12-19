@@ -440,7 +440,7 @@ opentelemetry-api==1.46.2
     # via fastapi
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==24.2
+packaging==26.4
     # via
     #   build
     #   ipykernel
