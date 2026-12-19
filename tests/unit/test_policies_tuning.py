@@ -227,6 +227,17 @@ def test_tune_writes_and_reads_the_cache(
     assert len(cached_params(panel, cfg, "base_stock")) == panel.n_pairs
 
 
+def test_worker_settings_do_not_change_the_cache_key(panel: PairPanel, tmp_path: Path) -> None:
+    a = config(tmp_path, "costs.fixed_order_cost=0.5")
+    b = config(
+        tmp_path,
+        "costs.fixed_order_cost=0.5",
+        "baselines.tuning.n_jobs=2",
+        "baselines.tuning.chunk_slots=7",
+    )
+    assert config_hash(a, panel) == config_hash(b, panel)
+
+
 def test_a_new_config_adds_rows_under_its_own_hash(panel: PairPanel, tmp_path: Path) -> None:
     a = config(tmp_path, "costs.fixed_order_cost=0.5")
     b = config(tmp_path, "costs.fixed_order_cost=2.0")

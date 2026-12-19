@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -17,8 +18,10 @@ from rl_inventory.data.sample import (
     SampleError,
     assign_segments,
     build_sample,
+    eligible_items,
     item_velocity,
     load_sample,
+    on_sale_cutoff,
     run_sample,
     sample_dir,
     segment_thresholds,
@@ -51,6 +54,7 @@ def _config(**changes: object) -> SampleConfig:
         "smoke_items_per_stratum": 1,
         "seed": 3,
         "velocity_thresholds": None,
+        "min_on_sale_days": 0,
     }
     return SampleConfig.model_validate({**base, **changes})
 
@@ -68,6 +72,83 @@ def test_velocity_per_store_matches_whole_frame(prepared: Config, velocity: pd.D
     whole = item_velocity(load_long(prepared.data.processed_dir), prepared.data.split)
     assert whole["item_id"].astype(str).tolist() == velocity["item_id"].tolist()
     assert whole["velocity"].to_numpy() == pytest.approx(velocity["velocity"].to_numpy())
+    assert (
+        pd.to_datetime(whole["on_sale_from"]).tolist()
+        == pd.to_datetime(velocity["on_sale_from"]).tolist()
+    )
+
+
+def test_on_sale_from_is_latest_first_day_across_stores(velocity: pd.DataFrame) -> None:
+    by_item = velocity.set_index("item_id")["on_sale_from"].map(pd.Timestamp)
+    late = max(f.intro_week(f.LATE_ITEM, s) for s in f.STORES)
+    assert by_item[f.LATE_ITEM] == pd.Timestamp(f.FIRST_DATE + dt.timedelta(weeks=late))
+    others = by_item.drop(f.LATE_ITEM)
+    assert (others == pd.Timestamp(f.FIRST_DATE)).all()
+
+
+def test_on_sale_cutoff_counts_the_last_training_days() -> None:
+    assert on_sale_cutoff(dt.date(2015, 5, 23), 1) == dt.date(2015, 5, 23)
+    assert on_sale_cutoff(dt.date(2015, 5, 23), 730) == dt.date(2013, 5, 24)
+
+
+def _on_sale_items() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "item_id": ["A", "B", "C", "D"],
+            "cat_id": ["FOODS"] * 4,
+            "velocity": [1.0, 2.0, 3.0, 4.0],
+            "n_stores": [10, 10, 7, 10],
+            "on_sale_from": pd.to_datetime(
+                ["2011-01-29", "2015-06-06", "2011-01-29", "2013-05-24"]
+            ),
+        }
+    )
+
+
+def test_eligible_items_need_every_store_since_the_cutoff() -> None:
+    kept = eligible_items(_on_sale_items(), cutoff=dt.date(2013, 5, 24), n_stores=10)
+    assert kept["item_id"].tolist() == ["A", "D"]
+    no_store_check = eligible_items(_on_sale_items(), cutoff=dt.date(2013, 5, 24))
+    assert no_store_check["item_id"].tolist() == ["A", "C", "D"]
+
+
+def test_build_sample_drops_late_launches_but_keeps_catalogue_thresholds() -> None:
+    items = _on_sale_items()
+    cfg = _config(mode="full", min_on_sale_days=730)
+    chosen, thresholds = build_sample(items, cfg, n_stores=10, train_end=dt.date(2015, 5, 23))
+    assert chosen["item_id"].tolist() == ["A", "D"]
+    assert thresholds == segment_thresholds(items["velocity"], None)
+
+
+def test_build_sample_filter_is_off_without_train_end_or_days() -> None:
+    items = _on_sale_items()
+    unfiltered, _ = build_sample(items, _config(mode="full", min_on_sale_days=730))
+    assert len(unfiltered) == len(items)
+    off, _ = build_sample(items, _config(mode="full"), n_stores=10, train_end=dt.date(2015, 5, 23))
+    assert len(off) == len(items)
+
+
+def test_build_sample_with_no_eligible_item_fails() -> None:
+    cfg = _config(mode="full", min_on_sale_days=10_000)
+    with pytest.raises(SampleError, match="min_on_sale_days"):
+        build_sample(_on_sale_items(), cfg, n_stores=10, train_end=dt.date(2015, 5, 23))
+
+
+def test_run_sample_applies_the_on_sale_filter(prepared: Config) -> None:
+    sample = prepared.data.sample.model_copy(update={"mode": "full", "min_on_sale_days": 60})
+    data = prepared.data.model_copy(update={"sample": sample})
+    chosen = run_sample(data)
+    assert f.LATE_ITEM not in chosen["item_id"].tolist()
+    assert (
+        "on_sale_from"
+        not in pd.read_parquet(
+            sample_dir(data.processed_dir, "full") / schema.SAMPLE_ITEMS_FILE
+        ).columns
+    )
+    summary = json.loads(
+        (sample_dir(data.processed_dir, "full") / "sample_summary.json").read_text()
+    )
+    assert summary["min_on_sale_days"] == 60
 
 
 def test_velocity_without_prepared_data(tmp_path: Path, prepared: Config) -> None:

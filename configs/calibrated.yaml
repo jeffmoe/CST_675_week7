@@ -1,0 +1,9 @@
+# Written by `rl-inventory baselines calibrate-k`. Merge with --config, or leave
+# costs.fixed_order_cost null and `baselines tune` reads it from here.
+# config_hash: 0e4623718c80d71d
+# median-velocity item: HOBBIES_1_378 (10 stores)
+# tuned (s,S) orders per week: 1.7247 (target 2, converged: false)
+# bisection iterations: 0
+# stress runs: 0.5 K = 0.0050, 2 K = 0.0200
+costs:
+  fixed_order_cost: 0.01

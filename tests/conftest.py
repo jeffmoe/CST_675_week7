@@ -49,6 +49,7 @@ def fixture_overrides(raw_dir: Path, processed_dir: Path) -> list[str]:
         f"data.split.train_end={f.TRAIN_END.isoformat()}",
         f"data.split.holdout_start={f.HOLDOUT_START.isoformat()}",
         f"data.split.holdout_end={f.HOLDOUT_END.isoformat()}",
+        "data.sample.min_on_sale_days=0",
     ]
 
 
