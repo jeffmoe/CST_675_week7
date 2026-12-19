@@ -11,6 +11,10 @@ data:
   sample:
     mode: smoke
 
+sagemaker:                      # the smoke job trains for seconds; cap it tightly
+  max_run_seconds: 1800
+  max_wait_seconds: 3600
+
 training:                       # a tiny world that trains in under 2 minutes on CPU
   algo: ppo
   total_timesteps: 38400        # 10 PPO updates of 3,840 slot-steps

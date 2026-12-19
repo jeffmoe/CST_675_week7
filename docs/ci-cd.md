@@ -126,10 +126,12 @@ Nothing is published to PyPI.
   marked `aws` are therefore skipped, and an accidental real call fails to
   authenticate instead of reaching an account. No AWS secrets are stored in the
   repository.
-- **Real AWS work stays manual and separate.** Real SageMaker training will be a
-  manual `workflow_dispatch` workflow (placeholder in `cd.yml`, added in Prompt 10). It
-  will authenticate through GitHub OIDC to a short-lived IAM role, not stored keys. Tear
-  down afterwards with `scripts/deprovision.sh`.
+- **Real AWS work stays manual and separate.** The manual workflow
+  `train-sagemaker.yml` (`workflow_dispatch` only) starts a SageMaker training job. It
+  runs in the `aws-training` environment, which can require your approval, and
+  authenticates through GitHub OIDC to a short-lived IAM role, not stored keys. It does
+  nothing until that role and the bucket variables are configured (`docs/aws.md`,
+  "Training from GitHub"). Tear down afterwards with `scripts/deprovision.sh`.
 
 ## Running CI locally
 

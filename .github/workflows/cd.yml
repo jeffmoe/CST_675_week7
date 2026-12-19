@@ -92,9 +92,9 @@ jobs:
           --verify-tag
 
   # ===================================================================================
-  # PLACEHOLDER (Prompt 10): manual SageMaker training workflow.
-  # It will live in its own file, .github/workflows/sagemaker-train.yml, triggered only
-  # by workflow_dispatch, and will authenticate to AWS through GitHub OIDC with a
-  # short-lived IAM role (no stored access keys). Nothing in this file or in ci.yml
-  # talks to AWS.
+  # SageMaker training is not part of CD. It has its own manual workflow,
+  # .github/workflows/train-sagemaker.yml: workflow_dispatch only, in the `aws-training`
+  # environment, through GitHub OIDC with the short-lived role from infra/stack.yaml
+  # (no stored access keys), and inert until that role is configured. Nothing in this
+  # file or in ci.yml talks to AWS. See docs/aws.md, "Training from GitHub".
   # ===================================================================================

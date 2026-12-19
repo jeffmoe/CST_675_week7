@@ -13,8 +13,9 @@ Walmart's M5 sales data is the running example. The design is in
 > `VecEnv` (`rl_inventory.env`), the baseline policies (`rl-inventory baselines ...`) and
 > PPO training (`rl-inventory train`) and the holdout evaluation with stress tests and
 > Gate B (`rl-inventory evaluate`) and the minimal AWS footprint with provisioning and
-> teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) exist. SageMaker training
-> and deployment from the notebook are not implemented yet.
+> teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) and SageMaker training
+> jobs (`rl-inventory aws train | monitor | fetch`) exist. Deployment to an endpoint is
+> not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -229,6 +230,17 @@ Teardown removes jobs, endpoints, models, the notebook, the bucket contents and 
 stack. It verifies that nothing billable remains, and exits 1 if anything does. The
 tests run against moto only, never against a real account.
 
+Training runs as a SageMaker job on the AWS-managed PyTorch CPU image, with
+Stable-Baselines3 in script mode, managed spot and checkpoints in S3. The built-in RL
+estimator is frozen at Ray 1.6; see ADR-041.
+
+```bash
+rl-inventory aws train --config configs/smoke.yaml --dry-run   # what would run; no AWS calls
+rl-inventory aws train --config configs/smoke.yaml             # upload data, train, stream logs
+rl-inventory aws monitor --job <job>                           # status, spot saving, CloudWatch
+rl-inventory aws fetch --job <job>                             # model and outputs locally
+```
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -248,7 +260,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
-| `rl_inventory.aws` | Stack provisioning, status, teardown (deployment to come) | assignment Steps 1 to 3 |
+| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring (deployment to come) | assignment Steps 1 to 3 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
 (CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,
@@ -300,9 +312,12 @@ Code must also run inside the AWS-managed SageMaker PyTorch containers, which is
 | 2.6.0 | py312 | py312 |
 | 2.7.1, 2.8.0 | py312 | not listed |
 
-AWS's Deep Learning Containers docs also list a PyTorch 2.9 SageMaker training image
-on Python 3.12. Target **Python 3.12** (PyTorch 2.6 or later) for SageMaker jobs.
-Python 3.11 is the fallback for older images.
+AWS's Deep Learning Containers docs list newer images that the SDK does not know:
+- PyTorch 2.10 on Ubuntu, Python 3.13;
+- PyTorch 2.11 to 2.15 on Amazon Linux 2023, Python 3.12.
+
+Training jobs use `pytorch:2.15.0-cpu-amzn2023-sagemaker`, passed as a full
+`image_uri` (ADR-041). Target **Python 3.12** for SageMaker jobs.
 
 ## Contributing
 

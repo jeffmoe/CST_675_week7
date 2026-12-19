@@ -5,7 +5,8 @@
 model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
 the baseline policies; ``rl-inventory train`` trains the shared policy and
 ``rl-inventory plot-training`` draws its curves; ``rl-inventory evaluate`` runs the
-holdout evaluation, stress tests and Gate B; ``rl-inventory teardown`` is
+holdout evaluation, stress tests and Gate B; ``rl-inventory aws train | monitor | fetch``
+run and follow SageMaker training jobs; ``rl-inventory teardown`` is
 ``scripts/deprovision.sh``. The other subcommands are still
 stubs: they log that they are not implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from rl_inventory import __version__
+from rl_inventory.aws.cli import main as aws_main
 from rl_inventory.aws.teardown import main as teardown_main
 from rl_inventory.config import Config, ConfigError, load_config
 from rl_inventory.data.download import DownloadError, download_m5
@@ -60,6 +62,10 @@ SUBCOMMANDS: dict[str, str] = {
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
+    "aws": (
+        "Run SageMaker training jobs: train, monitor, fetch "
+        "(`rl-inventory aws --help`; docs/aws.md)."
+    ),
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
     "teardown": (
         "Remove every billable AWS resource (same as scripts/deprovision.sh; "
@@ -315,6 +321,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if tokens[:1] == ["teardown"]:
         # Same options as scripts/deprovision.sh (no config needed).
         return teardown_main(tokens[1:])
+    if tokens[:1] == ["aws"]:
+        return aws_main(tokens[1:])
     args = build_parser().parse_args(tokens)
     logging.basicConfig(
         level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
