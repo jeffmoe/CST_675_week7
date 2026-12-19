@@ -37,7 +37,7 @@ dependencies = [
     "matplotlib>=3.8",
     "boto3>=1.34",
     # v3 of the SDK removed sagemaker.pytorch.PyTorch and Estimator.deploy(); see README.
-    "sagemaker>=2.257,<3",
+    "sagemaker>=2.257,<4",
 ]
 
 [project.optional-dependencies]
