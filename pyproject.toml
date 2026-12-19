@@ -1,7 +1,7 @@
 [build-system]
 # hatchling 1.32+ writes Metadata-Version 2.5, which `twine check` cannot validate with the
 # packaging<25 that sagemaker v2 forces on the dev environment. Lift with the SDK pin.
-requires = ["hatchling>=1.27,<1.32"]
+requires = ["hatchling>=1.27,<1.34"]
 build-backend = "hatchling.build"
 
 [project]
