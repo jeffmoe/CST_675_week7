@@ -411,6 +411,35 @@ def test_sagemaker_bounds(base_data: dict[str, Any], override: str) -> None:
         Config.model_validate(_with(base_data, override))
 
 
+def test_endpoint_section(base_config_path: Path) -> None:
+    ep = load_config(base_path=base_config_path).require_sagemaker().endpoint
+    assert ep.instance_type == "ml.m5.large"  # the brief's instance
+    assert ep.initial_instance_count == 1
+    assert (ep.framework_version, ep.py_version) == ("2.6.0", "py312")
+    assert ep.eval_batch_size <= ep.eval_samples
+    assert 0 <= ep.eval_stale_share <= 1
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "sagemaker.endpoint.instance_type=m5.large",
+        "sagemaker.endpoint.initial_instance_count=2",
+        "sagemaker.endpoint.initial_instance_count=0",
+        "sagemaker.endpoint.framework_version=latest",
+        "sagemaker.endpoint.py_version=3.12",
+        "sagemaker.endpoint.startup_timeout_seconds=30",
+        "sagemaker.endpoint.startup_timeout_seconds=3601",
+        "sagemaker.endpoint.eval_samples=0",
+        "sagemaker.endpoint.eval_batch_size=0",
+        "sagemaker.endpoint.eval_stale_share=1.5",
+    ],
+)
+def test_endpoint_bounds(base_data: dict[str, Any], override: str) -> None:
+    with pytest.raises(ValidationError):
+        Config.model_validate(_with(base_data, override))
+
+
 def test_spot_off_needs_no_wait(base_data: dict[str, Any]) -> None:
     data = _with(base_data, "sagemaker.use_spot_instances=false", "sagemaker.max_wait_seconds=60")
     assert not Config.model_validate(data).require_sagemaker().use_spot_instances

@@ -189,3 +189,15 @@ sagemaker:                      # `rl-inventory aws train`; docs/aws.md and ADR-
   image_tag: 2.15.0-cpu-amzn2023-sagemaker
   metrics_period_seconds: 60    # CloudWatch aggregation of the METRIC lines
   results_dir: results/training # `aws monitor` and `aws fetch` write <results_dir>/<job>/
+  endpoint:                     # `rl-inventory aws deploy-eval`; deleted when it ends
+    instance_type: ml.m5.large  # the brief's rl_estimator.deploy(...) instance
+    initial_instance_count: 1
+    # The last AWS PyTorch *inference* CPU image (the 2.11+ Amazon Linux images are
+    # training-only). Out of patch support since 2026-06-30; ADR-042.
+    framework_version: "2.6.0"
+    py_version: py312
+    startup_timeout_seconds: 900  # model download plus pip install of requirements.txt
+    eval_samples: 200           # holdout records sent per deploy-eval run
+    eval_batch_size: 50         # records per request
+    eval_stale_share: 0.05      # share of records marked stale to exercise the fallback
+    results_dir: results/endpoint # endpoint_eval.json goes to <results_dir>/<run>/

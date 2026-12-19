@@ -309,6 +309,45 @@ class SourceBundle:
     config: str
 
 
+def copy_code(
+    dest: Path,
+    entry: str,
+    entry_name: str,
+    python_version: str,
+    *,
+    repo_root: Path = REPO_ROOT,
+    packages: Sequence[str] = CONTAINER_PACKAGES,
+) -> None:
+    """Write ``src/rl_inventory``, the entry script and a pinned ``requirements.txt``.
+
+    Args:
+        dest: The bundle folder (created).
+        entry: Module file under ``src/rl_inventory/aws`` to copy as ``entry_name``.
+        entry_name: ``train.py`` or ``inference.py``.
+        python_version: The image's Python, for the lock's markers.
+        repo_root: The source checkout.
+        packages: Packages to pin from ``requirements/runtime.txt``.
+
+    Raises:
+        AwsError: If the package source or the lock file is missing.
+    """
+    package = repo_root / "src" / "rl_inventory"
+    lock = repo_root / "requirements" / "runtime.txt"
+    if not package.is_dir() or not lock.is_file():
+        msg = f"{repo_root} is not a source checkout (needs src/rl_inventory and {lock.name})"
+        raise AwsError(msg)
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        package, dest / "src" / "rl_inventory", ignore=shutil.ignore_patterns(*BUNDLE_IGNORE)
+    )
+    shutil.copy2(package / "aws" / entry, dest / entry_name)
+    (dest / "requirements.txt").write_text(
+        container_requirements(lock.read_text(encoding="utf-8"), python_version, packages),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def package_source(
     dest: Path,
     config_path: Path,
@@ -323,15 +362,7 @@ def package_source(
     Raises:
         AwsError: If the package source or the lock file is missing.
     """
-    package = repo_root / "src" / "rl_inventory"
-    lock = repo_root / "requirements" / "runtime.txt"
-    if not package.is_dir() or not lock.is_file():
-        msg = f"{repo_root} is not a source checkout (needs src/rl_inventory and {lock.name})"
-        raise AwsError(msg)
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(
-        package, dest / "src" / "rl_inventory", ignore=shutil.ignore_patterns(*BUNDLE_IGNORE)
-    )
+    copy_code(dest, "sagemaker_entry.py", ENTRY_POINT, python_version, repo_root=repo_root)
     configs = dest / "configs"
     configs.mkdir()
     for path in sorted((repo_root / "configs").glob("*.yaml")):
@@ -341,12 +372,6 @@ def package_source(
         config_path.resolve() != (repo_root / "configs" / config_path.name).resolve()
     ):
         shutil.copy2(config_path, configs / config_path.name)
-    shutil.copy2(package / "aws" / "sagemaker_entry.py", dest / ENTRY_POINT)
-    (dest / "requirements.txt").write_text(
-        container_requirements(lock.read_text(encoding="utf-8"), python_version),
-        encoding="utf-8",
-        newline="\n",
-    )
     return SourceBundle(dest, f"configs/{config_path.name}")
 
 

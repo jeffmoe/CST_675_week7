@@ -63,10 +63,13 @@ SUBCOMMANDS: dict[str, str] = {
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
     "aws": (
-        "Run SageMaker training jobs: train, monitor, fetch "
+        "SageMaker training jobs and endpoint runs: train, monitor, fetch, deploy-eval "
         "(`rl-inventory aws --help`; docs/aws.md)."
     ),
-    "deploy": "Deploy the trained policy to a SageMaker endpoint.",
+    "deploy": (
+        "Not provided on purpose: `rl-inventory aws deploy-eval` deploys, evaluates and "
+        "deletes the endpoint in one run."
+    ),
     "teardown": (
         "Remove every billable AWS resource (same as scripts/deprovision.sh; "
         "`rl-inventory teardown --help`)."
