@@ -8,11 +8,14 @@ UV_COMPILE := $(PYTHON) -m uv pip compile pyproject.toml --universal --python-ve
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-ci lock lint format format-check typecheck test test-slow check \
-	security clean ci-local ci-lint ci-typecheck ci-test ci-security ci-infra-lint hygiene
+	security clean ci-local ci-lint ci-typecheck ci-test ci-security ci-infra-lint ci-notebook \
+	hygiene
 
 # Base ref for `make hygiene`; CI passes the PR's base SHA instead.
 HYGIENE_BASE ?= main
 REPORTS := reports
+# Seconds one notebook cell may take in `make ci-notebook` (the whole dry run takes ~2 min).
+NB_CELL_TIMEOUT ?= 600
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
@@ -56,7 +59,7 @@ security: ci-security ## Alias for ci-security (needs network)
 
 # --- CI jobs: .github/workflows/ci.yml runs exactly these targets ---------------------
 
-ci-local: ci-lint ci-typecheck ci-test ci-security ci-infra-lint hygiene ## Every CI job, locally
+ci-local: ci-lint ci-typecheck ci-test ci-security ci-infra-lint ci-notebook hygiene ## Every CI job, locally
 
 ci-lint: ## CI lint job: ruff, shellcheck, nbstripout --verify, actionlint
 	$(PYTHON) -m ruff check .
@@ -76,6 +79,10 @@ ci-test: ## CI test job: no slow/aws markers, coverage gate, JUnit + coverage XM
 	mkdir -p $(REPORTS)
 	$(PYTHON) -m pytest -m "not slow and not aws" \
 		--junitxml=$(REPORTS)/junit.xml --cov-report=xml:$(REPORTS)/coverage.xml
+
+ci-notebook: ## CI notebook job: run every notebook with DRY_RUN=1 (nbmake, no AWS)
+	DRY_RUN=1 $(PYTHON) -m pytest --nbmake --nbmake-kernel=python3 \
+		--nbmake-timeout=$(NB_CELL_TIMEOUT) -p no:cacheprovider -o addopts="" notebooks
 
 ci-security: ## CI security job: bandit (medium+) on src/, pip-audit on the runtime lock
 	$(PYTHON) -m bandit -r src -ll

@@ -23,6 +23,7 @@ the GitHub role may write only under ``code/``.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import hashlib
@@ -31,7 +32,7 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -547,6 +548,23 @@ class LaunchArgs:
     data_uri: str | None = None
     dry_run: bool = False
     env_file: Path = ENV_FILE
+    job_env: JobEnv | None = None
+    """Bucket, role and region to use instead of reading ``env_file`` (the notebook)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class PreparedJob:
+    """A training job ready to start: inputs uploaded, code packaged, estimator built.
+
+    ``estimator`` is None in a dry run. ``kwargs["source_dir"]`` exists only inside
+    :func:`prepared_job`, so call ``estimator.fit`` there.
+    """
+
+    job_name: str
+    data_uri: str
+    kwargs: dict[str, Any]
+    config: Config
+    estimator: Any | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -559,23 +577,25 @@ class LaunchResult:
     started: bool
 
 
-def launch(
+@contextlib.contextmanager
+def prepared_job(
     args: LaunchArgs,
     *,
     session_factory: Any = make_session,
     estimator_factory: Any = build_estimator,
     sagemaker_session_factory: Any = sagemaker_session,
     now: dt.datetime | None = None,
-) -> LaunchResult:
-    """Upload the data, package the code and start the training job.
+) -> Iterator[PreparedJob]:
+    """Upload the data, package the code and build the estimator, without starting it.
 
-    A dry run uploads nothing and starts nothing; it logs what would happen.
+    The code bundle lives in a temporary folder that is removed when the block ends.
+    A dry run uploads nothing and builds no estimator.
 
     Raises:
         AwsError: If ``.env.aws`` or the inputs are missing.
         TrainingError, ConfigError: On a bad config or override.
     """
-    env = load_job_env(args.env_file)
+    env = args.job_env or load_job_env(args.env_file)
     settings = list(args.settings)
     if args.instance_type:
         settings.append(f"sagemaker.instance_type={args.instance_type}")
@@ -609,12 +629,49 @@ def launch(
         )
         logger.info("hyperparameters: %s", json.dumps(hyper, sort_keys=True))
         logger.info("bundle: %d files", len(bundle_files(bundle.root)))
-        if boto is None:
+        estimator = (
+            None
+            if boto is None
+            else estimator_factory(kwargs, sagemaker_session_factory(boto, env.bucket))
+        )
+        yield PreparedJob(job, data_uri, kwargs, config, estimator)
+
+
+def launch(
+    args: LaunchArgs,
+    *,
+    session_factory: Any = make_session,
+    estimator_factory: Any = build_estimator,
+    sagemaker_session_factory: Any = sagemaker_session,
+    now: dt.datetime | None = None,
+) -> LaunchResult:
+    """Upload the data, package the code and start the training job.
+
+    A dry run uploads nothing and starts nothing; it logs what would happen.
+
+    Raises:
+        AwsError: If ``.env.aws`` or the inputs are missing.
+        TrainingError, ConfigError: On a bad config or override.
+    """
+    with prepared_job(
+        args,
+        session_factory=session_factory,
+        estimator_factory=estimator_factory,
+        sagemaker_session_factory=sagemaker_session_factory,
+        now=now,
+    ) as job:
+        if job.estimator is None:
             logger.info("dry run: no job started")
-            return LaunchResult(job, data_uri, kwargs, started=False)
-        estimator = estimator_factory(kwargs, sagemaker_session_factory(boto, env.bucket))
-        estimator.fit({TRAINING_CHANNEL: data_uri}, wait=args.wait, logs=args.wait, job_name=job)
-    logger.info("started %s; follow it with `rl-inventory aws monitor --job %s`", job, job)
+            return LaunchResult(job.job_name, job.data_uri, job.kwargs, started=False)
+        job.estimator.fit(
+            {TRAINING_CHANNEL: job.data_uri},
+            wait=args.wait,
+            logs=args.wait,
+            job_name=job.job_name,
+        )
+    logger.info(
+        "started %s; follow it with `rl-inventory aws monitor --job %s`", job.job_name, job.job_name
+    )
     if not args.wait:
         logger.warning("the job runs and bills until it ends; check with scripts/aws_status.sh")
-    return LaunchResult(job, data_uri, kwargs, started=True)
+    return LaunchResult(job.job_name, job.data_uri, job.kwargs, started=True)

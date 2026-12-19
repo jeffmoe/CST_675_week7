@@ -21,7 +21,12 @@ from rl_inventory.aws.provision import run_cfn_lint
 #  - cloudwatch:PutMetricData: limited instead by a cloudwatch:namespace condition.
 #  - ecr:GetAuthorizationToken: returns a registry token; the image pulls themselves are
 #    limited to the AWS Deep Learning Containers account.
-STAR_RESOURCE_ALLOWED = {"cloudwatch:PutMetricData", "ecr:GetAuthorizationToken"}
+#  - sagemaker:ListEndpoints: the notebook's clean-up check; names and states only.
+STAR_RESOURCE_ALLOWED = {
+    "cloudwatch:PutMetricData",
+    "ecr:GetAuthorizationToken",
+    "sagemaker:ListEndpoints",
+}
 # Resources that do not support tags.
 UNTAGGABLE = {"AWS::S3::BucketPolicy", "AWS::SageMaker::NotebookInstanceLifecycleConfig"}
 
@@ -104,6 +109,14 @@ def test_execution_role_scope(template: dict[str, Any]) -> None:
     s3 = [by_sid["ListProjectBucket"], by_sid["ReadWriteProjectObjects"]]
     assert all("Bucket" in str(s["Resource"]) for s in s3)
     assert s3[1]["Resource"] == {"Fn::Sub": "${Bucket.Arn}/*"}
+
+
+def test_notebook_read_permissions(template: dict[str, Any]) -> None:
+    by_sid = {s["Sid"]: s for s in _statements(template["Resources"]["ExecutionRole"])}
+    stack = by_sid["ReadOwnStack"]
+    assert stack["Action"] == "cloudformation:DescribeStacks"
+    assert ":stack/${ProjectName}/*" in str(stack["Resource"])
+    assert by_sid["ListEndpoints"]["Action"] == "sagemaker:ListEndpoints"
 
 
 def test_github_role_is_environment_scoped(template: dict[str, Any]) -> None:

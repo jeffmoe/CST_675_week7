@@ -68,15 +68,17 @@ inline policies allow only:
 | Image pull | `ecr:GetAuthorizationToken` | `*` |
 | | `ecr:BatchGetImage`, `GetDownloadUrlForLayer`, `BatchCheckLayerAvailability` | Repositories of `763104351884`, the AWS Deep Learning Containers account, in this region |
 | SageMaker | Create, describe, stop and delete training jobs; create, describe and delete models, endpoint configs and endpoints; `InvokeEndpoint`; `AddTags`, `ListTags` | ARNs whose names start with `rl-inventory` |
+| Notebook reads | `sagemaker:ListEndpoints` (the notebook's clean-up check); `cloudformation:DescribeStacks` (the bucket and role from the stack outputs) | `*` for the list action; this stack only |
 | Own notebook | `DescribeNotebookInstance` (the SDK's `get_execution_role()`), `StopNotebookInstance` (the idle auto-stop) | `notebook-instance/rl-inventory-notebook` |
 | Pass role | `iam:PassRole` with `iam:PassedToService = sagemaker.amazonaws.com` | This role only |
 
-Only two statements use `Resource: "*"`, and only because AWS offers no resource-level
-permission for these actions:
+Only three statements use `Resource: "*"`, and only because AWS offers no
+resource-level permission for these actions:
 
 - `cloudwatch:PutMetricData`, narrowed by the namespace condition;
 - `ecr:GetAuthorizationToken`, which only returns a registry login token. The image
-  pulls themselves are limited to the AWS-managed images.
+  pulls themselves are limited to the AWS-managed images;
+- `sagemaker:ListEndpoints`, which returns endpoint names and states and nothing else.
 
 `tests/unit/test_aws_template.py` fails if any statement uses a wildcard action, or
 uses `Resource: "*"` for any other action. The trust policy also requires
@@ -463,6 +465,129 @@ is the cheaper choice: it bills per request and per second of compute, and nothi
 while idle. A batch transform job would also work. This project uses a real-time
 `ml.m5.large` endpoint only because the brief asks for one, and keeps it up for minutes.
 
+## Notebook
+
+`notebooks/rl_inventory_sagemaker.ipynb` walks through brief Steps 1 to 4 on the
+notebook instance. Each section opens with the brief step and the plan section it
+covers:
+
+1. setup;
+2. the environment;
+3. the hyperparameters;
+4. training;
+5. monitoring;
+6. evaluation;
+7. the endpoint;
+8. strengths and weaknesses;
+9. retraining;
+10. clean-up.
+
+The cells call `rl_inventory.notebook`, so the logic is tested with the package and
+the notebook stays short.
+
+### Open JupyterLab
+
+1. Start the instance if it is stopped: SageMaker console, *Notebook instances*,
+   `rl-inventory-notebook`, *Start*. It takes a few minutes to reach `InService`.
+2. Choose *Open JupyterLab*. The instance runs the `notebook-al2023-v1` platform
+   (JupyterLab 4).
+3. Open a terminal (*File > New > Terminal*) and clone the repository into the folder
+   that survives a stop and start:
+
+   ```bash
+   cd ~/SageMaker
+   git clone https://github.com/jeffmoe/CST_675_week7.git
+   ```
+
+4. Open `CST_675_week7/notebooks/rl_inventory_sagemaker.ipynb` and pick the
+   **`conda_pytorch`** kernel. It has Python 3.10 and PyTorch, so installing the
+   project does not download torch again.
+
+Only `~/SageMaker` is kept when the instance stops. Packages installed into the
+kernel are not, so section 1 installs them on every run: `sagemaker<3`, `boto3` and the
+repository in editable mode. The brief's bare `!pip install sagemaker boto3` would now
+pull SDK v3, which this code cannot use (README, *SageMaker SDK pin*).
+
+### Inputs on the instance
+
+- **Bucket, role and region.** The instance has no `.env.aws`. Section 1 reads the
+  bucket, role and region from the stack outputs. If the role may not read the stack,
+  it derives them from the account and region with the stack's naming rule.
+- **Data.** The instance has no M5 data either. Section 1 downloads the newest dataset
+  under `s3://<bucket>/data/` and checks it against its manifest. Put a dataset there
+  from your laptop first: `rl-inventory aws train --config configs/smoke.yaml` uploads
+  it, or upload `data/processed/` and `configs/calibrated.yaml` through JupyterLab.
+- **Baselines.** The tuned baselines are computed on the instance (section 2) and cached
+  under `results/baselines/`.
+
+The notebook needs two read-only permissions of the execution role:
+`cloudformation:DescribeStacks` on this stack, and `sagemaker:ListEndpoints`. A stack
+provisioned before they were added lacks them; run `scripts/provision.sh` again to
+update it. Without them the notebook still runs: it derives the names, and section 10
+tells you to check with `scripts/aws_status.sh` instead.
+
+### Run order
+
+Run the sections top to bottom, as follows:
+
+1. Start with `TRAIN_CONFIG = "configs/smoke.yaml"` in section 1. The smoke job checks
+   the data, code, role and logs in a few minutes.
+2. Then set `TRAIN_CONFIG = "configs/ppo.yaml"` and run again from section 1.
+3. Section 4 blocks while the job runs and streams its log. For a long run, pass
+   `wait=False` to `fit` and follow it with `rl-inventory aws monitor --job <name>`.
+4. Section 5 reads the training metrics from the job's CloudWatch log streams. It uses
+   the regexes of the job's `metric_definitions`, because the role may read the logs
+   but not the CloudWatch metrics API.
+5. Section 7 keeps an `ml.m5.large` endpoint up for about 8 to 15 minutes, and deletes
+   it in a `finally` block.
+6. Section 9 is marked *run after Prompt 13 merges*. Until the improved config exists,
+   it only shows the first run.
+7. Section 10 checks that no endpoint is left, and prints the teardown command. Run
+   that command from your laptop: the notebook's role cannot delete the stack.
+
+### Dry run
+
+`DRY_RUN=1` replaces every AWS call with a local one, on synthetic demand paths:
+- training runs in the kernel on `configs/smoke.yaml`;
+- the evaluation runs on the local model;
+- the four inference handlers are called directly, and a stand-in client plays
+  SageMaker, so the real teardown code still runs.
+
+Unset, `DRY_RUN` is off on a notebook instance and on everywhere else. The CI job
+`notebook` runs `make ci-notebook`, which executes the notebook with nbmake and
+`DRY_RUN=1` in about 2 minutes. Each cell may take up to `NB_CELL_TIMEOUT` (600 s), and
+the job up to 20 minutes. Outputs stay stripped in git (the `nbstripout` pre-commit
+hook, and `nbstripout --verify` in CI).
+
+### Auto-stop
+
+The stack's lifecycle configuration stops the instance after `NotebookIdleMinutes` (60
+by default) without kernel activity. It works like this:
+- a busy kernel never counts as idle, so a long `fit` in section 4 keeps the instance up;
+- an open browser tab does not count as activity;
+- with no kernels at all, the instance is idle from the moment the server started.
+
+The auto-stop is a backstop. Stop the instance yourself when you finish (*File > Shut
+Down*, or the console). Stopping keeps `~/SageMaker`.
+
+### Export for submission
+
+After the real run, save the notebook (*Ctrl+S*) and open a console on its kernel
+(*File > New Console for Notebook*). Then run:
+
+```text
+!PYTHON={sys.executable} {REPO}/scripts/export_notebook.sh
+```
+
+It writes `results/notebook/rl_inventory_sagemaker.html`, which git ignores; attach it
+to the submission. It refuses three kinds of notebook:
+- one without outputs;
+- one where a cell raised;
+- a `DRY_RUN` execution, unless you pass `--allow-dry-run`.
+
+It uses nbconvert. If the kernel lacks it, run `%pip install nbconvert` in the same
+console.
+
 ## Cost-safety checklist
 
 - [ ] Stop the notebook when you finish (Jupyter: *File > Shut Down*, or the console).
@@ -532,5 +657,12 @@ All AWS tests run offline against moto, and CI never holds AWS credentials
   - parity, mismatches and errors in `evaluate_endpoint`;
   - a full `deploy-eval` on moto S3, with a fake runtime that runs the local handler;
   - the CLI.
+- `test_notebook_runtime.py`, `test_notebook_walkthrough.py`, `test_notebook_export.py`:
+  - the `DRY_RUN` switch;
+  - the bucket and role from `.env.aws`, the stack outputs or the naming rule;
+  - the dataset download with its hash check (moto S3);
+  - every notebook section on a tiny dry run, and its SageMaker path with fakes;
+  - the METRIC log-line parser against the training callback's own lines;
+  - the notebook's layout and stripped outputs, and the export checks.
 - `tests/integration/test_aws_training.py` (marked `aws`, opt-in with
   `RUN_AWS_TESTS=1`) launches the smoke job for real and waits for it.

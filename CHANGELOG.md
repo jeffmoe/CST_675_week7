@@ -151,10 +151,33 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     errors to `results/endpoint/<run>/endpoint_eval.json`. `endpoint_session` always
     deletes the endpoint, endpoint config and model, including on Ctrl+C;
   - new `sagemaker.endpoint` config section. ADR-042 records the serving image choice.
+- SageMaker notebook `notebooks/rl_inventory_sagemaker.ipynb` (brief Steps 1 to 4), backed
+  by `rl_inventory.notebook`:
+  - ten sections, each naming its brief step and plan section: setup, the environment
+    (observation spec, 22 actions, one step's reward decomposed, 30 days of a random
+    agent against the tuned base-stock), the hyperparameters with the brief's mapping,
+    training with `rl_estimator.fit`, CloudWatch monitoring with the brief's reward
+    plot, the evaluation figures with Gate B and H1 to H5, the endpoint inside
+    `endpoint_session` with parity and latency, strengths and weaknesses, a retrain
+    cell marked for after Prompt 13, and clean-up;
+  - a `DRY_RUN` switch, off on a notebook instance and on everywhere else, that
+    replaces every AWS call with a local one on synthetic data;
+  - a `notebook` CI job (`make ci-notebook`): nbmake with `DRY_RUN=1` on Python 3.10;
+  - `scripts/export_notebook.sh`, which writes the executed notebook to
+    `results/notebook/rl_inventory_sagemaker.html` and refuses unrun, failed or dry-run
+    notebooks;
+  - a Notebook section in `docs/aws.md`, and ADR-043.
 
 ### Changed
 
 - `training_job.copy_code` builds the code bundle for both training and serving.
+- `training_job.prepared_job` yields the built estimator without starting it (the
+  notebook calls `fit` itself); `launch` uses it. `endpoint.deploy` returns the
+  predictor. The synthetic demand generator moved from the test fixtures to
+  `rl_inventory.data.synthetic`.
+- The execution role may call `cloudformation:DescribeStacks` on its own stack and
+  `sagemaker:ListEndpoints`, so the notebook can read the stack outputs and check that
+  no endpoint is left. Run `scripts/provision.sh` again to update an existing stack.
 - `cd.yml`'s training placeholder now points to `train-sagemaker.yml`. The
   "What this means for the SDK" example in `docs/aws.md` now refers to the
   implementation.

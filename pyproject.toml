@@ -134,8 +134,12 @@ warn_unreachable = true
 # kaggle, scipy, joblib and cfn-lint ship no type information. rl_inventory.data.download
 # types the part of kaggle it uses; scipy is used for stats ppf functions only; joblib only
 # for Parallel and delayed in rl_inventory.policies.tuning; cfnlint only for
-# cfnlint.api.lint_file in rl_inventory.aws.provision.
-module = ["kaggle", "kaggle.*", "scipy", "scipy.*", "joblib", "joblib.*", "cfnlint", "cfnlint.*"]
+# cfnlint.api.lint_file in rl_inventory.aws.provision. nbconvert is optional (installed on
+# SageMaker notebook instances) and used only for HTMLExporter in rl_inventory.notebook.export.
+module = [
+    "kaggle", "kaggle.*", "scipy", "scipy.*", "joblib", "joblib.*", "cfnlint", "cfnlint.*",
+    "nbconvert", "nbconvert.*",
+]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
