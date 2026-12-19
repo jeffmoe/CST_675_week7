@@ -188,7 +188,7 @@ omegaconf==2.4.0
     # via sagemaker
 opentelemetry-api==1.46.2
     # via fastapi
-packaging==24.2
+packaging==26.4
     # via
     #   matplotlib
     #   sagemaker
