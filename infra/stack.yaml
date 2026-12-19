@@ -1,0 +1,511 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  rl-inventory minimal AWS footprint: one S3 bucket, a least-privilege SageMaker
+  execution role, an optional notebook instance with idle auto-stop, an optional GitHub
+  OIDC training role and an optional monthly cost budget. See docs/aws.md.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Project}
+        Parameters: [ProjectName]
+      - Label: {default: Notebook instance}
+        Parameters: [CreateNotebook, NotebookInstanceType, NotebookIdleMinutes]
+      - Label: {default: GitHub Actions (OIDC)}
+        Parameters: [CreateGithubOidcRole, GithubOwnerRepo, ExistingOidcProviderArn]
+      - Label: {default: Cost budget}
+        Parameters: [BudgetEmail, BudgetLimitUsd]
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: rl-inventory
+    # Lower case: it is part of the bucket name and of every SageMaker resource name.
+    AllowedPattern: "^[a-z][a-z0-9-]{1,28}[a-z0-9]$"
+    ConstraintDescription: 3 to 30 lower-case letters, digits or hyphens, starting with a letter.
+    Description: Prefix of every resource name and value of the project tag.
+  NotebookInstanceType:
+    Type: String
+    Default: ml.t3.medium
+    AllowedValues: [ml.t3.medium, ml.t3.large, ml.t3.xlarge, ml.m5.xlarge]
+    Description: Notebook instance type (ml.t3.medium is enough to drive SageMaker jobs).
+  CreateNotebook:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Create the SageMaker notebook instance.
+  NotebookIdleMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    MaxValue: 1440
+    Description: Stop the notebook after this many minutes without kernel activity.
+  CreateGithubOidcRole:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Create a role GitHub Actions can assume through OIDC to start training jobs.
+  GithubOwnerRepo:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    ConstraintDescription: owner/repo, for example octo-org/rl-inventory.
+    Description: GitHub repository allowed to assume the OIDC role (owner/repo).
+  ExistingOidcProviderArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"
+    Description: >-
+      ARN of an existing GitHub OIDC provider in this account. Leave empty to create one
+      (an account can hold only one provider per URL).
+  BudgetEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    Description: Email for budget alerts. Empty means no budget.
+  BudgetLimitUsd:
+    Type: Number
+    Default: 25
+    MinValue: 1
+    Description: Monthly cost budget in USD (whole account).
+
+Rules:
+  OidcNeedsRepository:
+    RuleCondition: !Equals [!Ref CreateGithubOidcRole, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref GithubOwnerRepo, ""]]
+        AssertDescription: GithubOwnerRepo is required when CreateGithubOidcRole is true.
+
+Conditions:
+  CreateNotebookCond: !Equals [!Ref CreateNotebook, "true"]
+  CreateOidcRole: !Equals [!Ref CreateGithubOidcRole, "true"]
+  CreateOidcProvider: !And
+    - !Condition CreateOidcRole
+    - !Equals [!Ref ExistingOidcProviderArn, ""]
+  CreateBudget: !Not [!Equals [!Ref BudgetEmail, ""]]
+
+Resources:
+  # --- Storage ---------------------------------------------------------------------------
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # Versioning is left off: training output is reproducible, and old versions would
+      # keep billing for storage.
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-checkpoints
+            Status: Enabled
+            Prefix: checkpoints/
+            ExpirationInDays: 14
+          - Id: abort-incomplete-multipart-uploads
+            Status: Enabled
+            Prefix: ""
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Bucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt Bucket.Arn
+              - !Sub "${Bucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # --- SageMaker execution role ---------------------------------------------------------
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-sagemaker-execution"
+      Description: Role assumed by the project's SageMaker notebook, training jobs and endpoints.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: project-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListProjectBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                  - s3:ListBucketMultipartUploads
+                Resource: !GetAtt Bucket.Arn
+              - Sid: ReadWriteProjectObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "${Bucket.Arn}/*"
+        - PolicyName: logs-and-metrics
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SageMakerLogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                  - logs:GetLogEvents
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/*:log-stream:*"
+              - Sid: SageMakerMetrics
+                # PutMetricData has no resource-level permissions; the namespace
+                # condition limits it to SageMaker's own namespaces.
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringLike:
+                    cloudwatch:namespace: "/aws/sagemaker/*"
+        - PolicyName: managed-images
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrAuthToken
+                # GetAuthorizationToken has no resource-level permissions.
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: PullAwsFrameworkImages
+                # 763104351884 publishes the AWS Deep Learning Containers (PyTorch) in
+                # the standard commercial regions.
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchCheckLayerAvailability
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:763104351884:repository/*"
+        - PolicyName: project-sagemaker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ProjectJobsModelsEndpoints
+                Effect: Allow
+                Action:
+                  - sagemaker:CreateTrainingJob
+                  - sagemaker:DescribeTrainingJob
+                  - sagemaker:StopTrainingJob
+                  - sagemaker:CreateModel
+                  - sagemaker:DescribeModel
+                  - sagemaker:DeleteModel
+                  - sagemaker:CreateEndpointConfig
+                  - sagemaker:DescribeEndpointConfig
+                  - sagemaker:DeleteEndpointConfig
+                  - sagemaker:CreateEndpoint
+                  - sagemaker:DescribeEndpoint
+                  - sagemaker:DeleteEndpoint
+                  - sagemaker:InvokeEndpoint
+                  - sagemaker:AddTags
+                  - sagemaker:ListTags
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:training-job/${ProjectName}*"
+                  - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:model/${ProjectName}*"
+                  - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint-config/${ProjectName}*"
+                  - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/${ProjectName}*"
+              - Sid: OwnNotebook
+                # The SDK's get_execution_role() describes the notebook; the idle
+                # auto-stop stops it.
+                Effect: Allow
+                Action:
+                  - sagemaker:DescribeNotebookInstance
+                  - sagemaker:StopNotebookInstance
+                Resource: !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:notebook-instance/${ProjectName}-notebook"
+              - Sid: PassOnlyThisRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ProjectName}-sagemaker-execution"
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: sagemaker.amazonaws.com
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  # --- Notebook instance ----------------------------------------------------------------
+  NotebookLifecycle:
+    Type: AWS::SageMaker::NotebookInstanceLifecycleConfig
+    Condition: CreateNotebookCond
+    Properties:
+      NotebookInstanceLifecycleConfigName: !Sub "${ProjectName}-autostop"
+      OnStart:
+        - Content:
+            Fn::Base64: !Sub |
+              #!/bin/bash
+              # Install an idle auto-stop for this notebook instance (written for this
+              # project, not the AWS sample). Runs as root on every start.
+              set -euo pipefail
+              IDLE_MINUTES=${NotebookIdleMinutes}
+              REGION=${AWS::Region}
+              mkdir -p /usr/local/lib/rl-autostop
+              cat > /usr/local/lib/rl-autostop/autostop.py <<'PYEOF'
+              """Stop this notebook instance once no kernel has been active for a while.
+
+              Idle time is measured from the latest kernel activity reported by the
+              local Jupyter server; with no kernels, from the server start. A busy
+              kernel is never idle. Browser connections do not count as activity.
+              """
+              import argparse
+              import json
+              import ssl
+              import subprocess
+              import time
+              import urllib.request
+              from datetime import datetime, timezone
+
+              API = "https://localhost:8443/api"
+              METADATA = "/opt/ml/metadata/resource-metadata.json"
+              CHECK_SECONDS = 300
+
+
+              def parse_time(text):
+                  return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(
+                      tzinfo=timezone.utc
+                  )
+
+
+              def idle_seconds(status, kernels, now):
+                  if any(k.get("execution_state") == "busy" for k in kernels):
+                      return 0.0
+                  if kernels:
+                      stamps = [k.get("last_activity") for k in kernels]
+                  else:
+                      stamps = [status.get("started")]
+                  times = [parse_time(s) for s in stamps if s]
+                  if not times:
+                      return 0.0
+                  return max(0.0, (now - max(times)).total_seconds())
+
+
+              def get(path):
+                  # The local Jupyter server uses a self-signed certificate.
+                  context = ssl.create_default_context()
+                  context.check_hostname = False
+                  context.verify_mode = ssl.CERT_NONE
+                  with urllib.request.urlopen(API + path, context=context, timeout=10) as r:
+                      return json.load(r)
+
+
+              def check(idle_minutes, region):
+                  try:
+                      status, kernels = get("/status"), get("/kernels")
+                  except Exception as exc:  # Jupyter not up yet: never stop on unknown state
+                      print("autostop: cannot read Jupyter state:", exc, flush=True)
+                      return False
+                  idle = idle_seconds(status, kernels, datetime.now(timezone.utc))
+                  print("autostop: idle for", int(idle), "s", flush=True)
+                  if idle < idle_minutes * 60:
+                      return False
+                  with open(METADATA) as handle:
+                      name = json.load(handle)["ResourceName"]
+                  subprocess.run(
+                      ["aws", "sagemaker", "stop-notebook-instance",
+                       "--notebook-instance-name", name, "--region", region],
+                      check=True,
+                  )
+                  return True
+
+
+              def main():
+                  parser = argparse.ArgumentParser()
+                  parser.add_argument("--idle-minutes", type=int, required=True)
+                  parser.add_argument("--region", required=True)
+                  parser.add_argument("--loop", action="store_true")
+                  args = parser.parse_args()
+                  while not check(args.idle_minutes, args.region) and args.loop:
+                      time.sleep(CHECK_SECONDS)
+
+
+              if __name__ == "__main__":
+                  main()
+              PYEOF
+              COMMAND="/usr/bin/python3 /usr/local/lib/rl-autostop/autostop.py --idle-minutes $IDLE_MINUTES --region $REGION --loop"
+              if command -v systemctl >/dev/null 2>&1; then
+                cat > /etc/systemd/system/rl-autostop.service <<UNIT
+              [Unit]
+              Description=Stop this notebook instance after it has been idle
+              After=network-online.target
+
+              [Service]
+              ExecStart=$COMMAND
+              Restart=always
+              RestartSec=60
+
+              [Install]
+              WantedBy=multi-user.target
+              UNIT
+                systemctl daemon-reload
+                systemctl enable rl-autostop.service
+                systemctl restart rl-autostop.service
+              else
+                # shellcheck disable=SC2086
+                nohup $COMMAND >> /var/log/rl-autostop.log 2>&1 &
+              fi
+
+  Notebook:
+    Type: AWS::SageMaker::NotebookInstance
+    Condition: CreateNotebookCond
+    Properties:
+      NotebookInstanceName: !Sub "${ProjectName}-notebook"
+      InstanceType: !Ref NotebookInstanceType
+      RoleArn: !GetAtt ExecutionRole.Arn
+      LifecycleConfigName: !GetAtt NotebookLifecycle.NotebookInstanceLifecycleConfigName
+      PlatformIdentifier: notebook-al2023-v1
+      DirectInternetAccess: Enabled
+      RootAccess: Disabled
+      VolumeSizeInGB: 5
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  # --- GitHub Actions OIDC role (optional) ---------------------------------------------
+  GithubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  GithubTrainingRole:
+    Type: AWS::IAM::Role
+    Condition: CreateOidcRole
+    Properties:
+      RoleName: !Sub "${ProjectName}-github-training"
+      Description: Assumed by the repository's aws-training environment to start training jobs.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateOidcProvider
+                - !GetAtt GithubOidcProvider.Arn
+                - !Ref ExistingOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GithubOwnerRepo}:environment:aws-training"
+      Policies:
+        - PolicyName: start-training
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UploadCode
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub "${Bucket.Arn}/code/*"
+              - Sid: StartAndDescribeProjectTrainingJobs
+                # AddTags is needed because the jobs are created with the project tag.
+                Effect: Allow
+                Action:
+                  - sagemaker:CreateTrainingJob
+                  - sagemaker:DescribeTrainingJob
+                  - sagemaker:AddTags
+                Resource: !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:training-job/${ProjectName}*"
+              - Sid: PassExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt ExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: sagemaker.amazonaws.com
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  # --- Cost budget (optional) ----------------------------------------------------------
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: CreateBudget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${ProjectName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+      ResourceTags:
+        - Key: project
+          Value: !Ref ProjectName
+
+Outputs:
+  BucketName:
+    Description: Project bucket (code/, data/, output/, checkpoints/).
+    Value: !Ref Bucket
+  ExecutionRoleArn:
+    Description: Role for SageMaker notebooks, training jobs and endpoints.
+    Value: !GetAtt ExecutionRole.Arn
+  NotebookName:
+    Condition: CreateNotebookCond
+    Description: Notebook instance name.
+    Value: !GetAtt Notebook.NotebookInstanceName
+  OidcRoleArn:
+    Condition: CreateOidcRole
+    Description: Role for the GitHub Actions aws-training environment.
+    Value: !GetAtt GithubTrainingRole.Arn

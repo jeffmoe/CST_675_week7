@@ -100,9 +100,29 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   figures and an auto-generated `summary.md`; and `docs/evaluation.md` and ADR-035 to
   ADR-040.
 - `rl_inventory.figure_style`: shared colour-blind-safe palette and axis style.
+- Minimal AWS footprint in `infra/stack.yaml` (CloudFormation):
+  - an S3 bucket (no public access, SSE-S3, TLS only, checkpoint and multipart
+    lifecycle rules);
+  - a least-privilege SageMaker execution role;
+  - an optional notebook instance with an idle auto-stop lifecycle config;
+  - an optional GitHub OIDC training role;
+  - an optional monthly budget.
+- `rl_inventory.aws.provision`, `.status` and `.teardown`, with the wrappers
+  `scripts/provision.sh`, `scripts/aws_status.sh` and `scripts/deprovision.sh`:
+  - provisioning lints and deploys the stack, then writes `.env.aws`;
+  - teardown stops jobs, deletes serving resources, the notebook, the bucket contents
+    and the stack, and verifies that nothing billable remains. It also supports
+    dry-run and keep-data modes, and can run twice.
+- `docs/aws.md` covers the architecture, the IAM policy, provisioning, teardown and
+  the cost-safety checklist. Tests for the template, provisioning, teardown and status
+  use moto and mocks only.
 
 ### Changed
 
+- `scripts/deprovision.sh` runs the real teardown instead of printing manual
+  commands. `rl-inventory teardown` calls the same module. New boto3-stubs extras
+  (`logs`, `sts`, `resourcegroupstaggingapi`); `cfnlint` is added to the mypy
+  missing-imports override.
 - The observation's in-transit slots are a fixed `env.transit_slots` (8) instead of
   base lead time + longest delay, so a 4-day stress lead time keeps the network's input
   size. New `evaluation` config section. The baseline tuning cache no longer depends

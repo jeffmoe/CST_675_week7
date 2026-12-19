@@ -12,14 +12,15 @@ Walmart's M5 sales data is the running example. The design is in
 > inventory simulator with its allocation and smoothing rules and a shared-policy
 > `VecEnv` (`rl_inventory.env`), the baseline policies (`rl-inventory baselines ...`) and
 > PPO training (`rl-inventory train`) and the holdout evaluation with stress tests and
-> Gate B (`rl-inventory evaluate`) exist. The AWS steps are not implemented yet.
+> Gate B (`rl-inventory evaluate`) and the minimal AWS footprint with provisioning and
+> teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) exist. SageMaker training
+> and deployment from the notebook are not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
 > endpoints bill while they exist, whether or not they are used. After any AWS run,
 > tear everything down with [`scripts/deprovision.sh`](scripts/deprovision.sh) and check
-> the SageMaker console. (The script is a stub for now; it prints the manual clean-up
-> commands.)
+> what is left with `scripts/aws_status.sh`. See [docs/aws.md](docs/aws.md).
 
 ## Quickstart
 
@@ -209,6 +210,25 @@ permutation feature importance and ten figures, all summarised in
 `results/eval/<run_id>/summary.md`. Why fill rate replaces "accuracy", every metric
 and the gate rules are in [docs/evaluation.md](docs/evaluation.md).
 
+## AWS
+
+[docs/aws.md](docs/aws.md) describes the smallest AWS footprint that covers the brief,
+as one CloudFormation stack (`infra/stack.yaml`):
+- an S3 bucket;
+- a least-privilege SageMaker execution role;
+- a notebook instance that stops itself after 60 idle minutes;
+- optionally, a GitHub OIDC training role and a monthly budget.
+
+```bash
+scripts/provision.sh --profile dev --budget-email you@example.com   # writes .env.aws
+scripts/aws_status.sh --profile dev                                  # what is running
+scripts/deprovision.sh --profile dev --dry-run                       # then without it
+```
+
+Teardown removes jobs, endpoints, models, the notebook, the bucket contents and the
+stack. It verifies that nothing billable remains, and exits 1 if anything does. The
+tests run against moto only, never against a real account.
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -228,7 +248,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
-| `rl_inventory.aws` | SageMaker training, deployment, teardown | assignment Steps 1 to 3 |
+| `rl_inventory.aws` | Stack provisioning, status, teardown (deployment to come) | assignment Steps 1 to 3 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
 (CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,
