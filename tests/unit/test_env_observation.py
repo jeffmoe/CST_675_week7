@@ -16,6 +16,8 @@ from rl_inventory.env.observation import (
     build_feature_spec,
 )
 
+SLOTS = ef.config().env.transit_slots
+
 
 @pytest.fixture
 def spec() -> FeatureSpec:
@@ -25,7 +27,7 @@ def spec() -> FeatureSpec:
 def day(n: int = 1, **changes: object) -> DayInputs:
     values: dict[str, object] = {
         "on_hand": np.full(n, 6),
-        "pipeline": np.tile(np.array([2, 0, 4, 0, 0]), (n, 1)),
+        "pipeline": np.tile(np.r_[2, 0, 4, np.zeros(SLOTS - 3, dtype=int)], (n, 1)),
         "recent_demand": np.tile(np.r_[np.zeros(21), np.full(7, 4.0)], (n, 1)),
         "weekday": 0,
         "month": 1,
@@ -55,9 +57,9 @@ def test_spec_layout(spec: FeatureSpec) -> None:
     assert [f.index for f in spec.features] == list(range(spec.size))
     assert len(set(spec.names)) == spec.size
     assert spec.names[0] == "on_hand"
-    assert spec.block("transit_") == slice(1, 6)
-    assert spec.n_transit_slots == 5
-    expected = 1 + 5 + 4 + 4 + 4 + 1 + 1 + 10 + 3 + 7 + 5
+    assert spec.block("transit_") == slice(1, 1 + SLOTS)
+    assert spec.n_transit_slots == 8
+    expected = 1 + SLOTS + 4 + 4 + 4 + 1 + 1 + 10 + 3 + 7 + 5
     assert spec.size == expected
     assert (spec.low < spec.high).all()
     assert spec.features[spec.index("on_hand")].scaling == "units / mu"
@@ -89,8 +91,8 @@ def test_values(spec: FeatureSpec) -> None:
     assert get["cat_HOBBIES"] == 1.0
     assert get["dept_HOBBIES_2"] == 1.0
     assert get["log_mu"] == pytest.approx(np.log(2.0))
-    assert get["lead_time_mean"] == pytest.approx(2.15 / 5)
-    assert get["lead_time_std"] == pytest.approx(0.1)
+    assert get["lead_time_mean"] == pytest.approx(2.15 / SLOTS)
+    assert get["lead_time_std"] == pytest.approx(0.5 / SLOTS)
     assert get["on_time_rate"] == pytest.approx(0.9)
     assert get["warehouse_fill_ratio"] == pytest.approx(0.95)
 

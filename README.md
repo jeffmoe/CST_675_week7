@@ -11,8 +11,8 @@ Walmart's M5 sales data is the running example. The design is in
 > demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
 > inventory simulator with its allocation and smoothing rules and a shared-policy
 > `VecEnv` (`rl_inventory.env`), the baseline policies (`rl-inventory baselines ...`) and
-> PPO training (`rl-inventory train`) exist. Evaluation and the AWS steps are not
-> implemented yet.
+> PPO training (`rl-inventory train`) and the holdout evaluation with stress tests and
+> Gate B (`rl-inventory evaluate`) exist. The AWS steps are not implemented yet.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -192,6 +192,23 @@ its newest checkpoint. Settings, the mapping from the brief's `learning_rate 0.0
 `gamma 0.95` and `epsilon 1.0`, the metric regexes and the local results are in
 [docs/training.md](docs/training.md).
 
+## Evaluation
+
+`rl-inventory evaluate` scores PPO, guarded PPO, the four tuned baselines and the
+Hybrid on the holdout year, the only command that reads it (plan 4.3 to 4.5, 7).
+
+```bash
+rl-inventory evaluate --config configs/smoke.yaml \
+    --model results/training/model --run-id smoke --stress --replications 10
+```
+
+It runs paired replications with common random numbers and reports means with 95%
+intervals. It covers the plan 2.7 stress scenarios, the shock detector and fallback,
+Gate B per segment (`gate_b.json` and the Hybrid's segment table), H1 to H5,
+permutation feature importance and ten figures, all summarised in
+`results/eval/<run_id>/summary.md`. Why fill rate replaces "accuracy", every metric
+and the gate rules are in [docs/evaluation.md](docs/evaluation.md).
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -210,7 +227,7 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.env` | Simulator, allocation and smoothing rules, shared-policy VecEnv | 2.1 to 2.7, 3.3, 4.2 |
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
-| `rl_inventory.evaluation` | Validation gate, fairness and stress metrics | 4.3, 7 |
+| `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
 | `rl_inventory.aws` | SageMaker training, deployment, teardown | assignment Steps 1 to 3 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`

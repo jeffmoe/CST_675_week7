@@ -159,7 +159,7 @@ class EngineSettings:
         k = config.costs.fixed_order_cost
         return cls(
             max_days_of_cover=env.max_days_of_cover,
-            n_slots=env.max_lead_time_days,
+            n_slots=env.transit_slots,
             initial_cover_days=env.initial_cover_days,
             noise_enabled=noise.enabled,
             noise_probability=noise.probability,

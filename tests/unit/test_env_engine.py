@@ -359,13 +359,13 @@ def test_stepping_past_the_end_rejected() -> None:
 def test_construction_errors() -> None:
     good = ef.inputs(np.full((1, 3), 2.0))
     with pytest.raises(EngineError, match="pipeline"):
-        ef.engine(good, episode=ef.params(base_lead_days=4, late_delay_max_days=2))
+        ef.engine(good, episode=ef.params(base_lead_days=7, late_delay_max_days=2))
     with pytest.raises(EngineError, match="history"):
         ef.engine(ef.inputs(np.full((1, 3), 2.0), history_days=5))
     with pytest.raises(EngineError, match="non-negative"):
         ef.engine(good, initial_on_hand=-1)
     cfg = ef.config()
-    spec = build_feature_spec(ef.config("env.lead_time.base_days=3"))
+    spec = build_feature_spec(ef.config("env.transit_slots=9"))
     with pytest.raises(EngineError, match="transit slots"):
         InventoryEngine(
             good, ef.params(), EngineSettings.from_config(cfg), spec, np.random.default_rng(0)

@@ -504,3 +504,72 @@ episodes drift to k = 21: once the inventory position is above the target a lowe
 orders nothing, so over-stocking is sticky and only shows up as small delayed holding,
 while the entropy bonus keeps drawing high k. Measured: PPO 20.3, random 88.0,
 base-stock 1.4 (78% of the gap); PPO settles at k = 6. See `docs/training.md`.
+
+## ADR-035: A fixed number of in-transit slots
+
+**Decision.** The observation has `env.transit_slots` (8) in-transit slots, a config
+value, instead of `base_lead_days + late_delay_max_days`. The config rejects any lead
+time, base or stress, that would not fit.
+
+**Why.** The plan 2.7 stress test runs a 4-day base lead time, and with 3 days late
+that needs 7 slots. A size that follows the lead time would change the observation and
+make the trained network unusable in that scenario. Unused slots stay 0.
+
+## ADR-036: Common random numbers in the evaluation
+
+**Decision.** Replication `r` of every scenario draws its shock, demand, delays and
+record noise from four child streams of `SeedSequence([seed, r])`. Demand and delays
+are fixed in the engine inputs, so every policy meets the same draws, and a scenario
+without a shock gets the same demand stream as one with a shock.
+
+**Why.** Paired comparisons need far fewer replications than independent ones for the
+same precision: the differences cancel the shared noise. Spawning one stream per source
+keeps the draws aligned when a scenario adds or drops a source of randomness.
+
+## ADR-037: Nothing is tuned or retrained per stress scenario
+
+**Decision.** Every scenario uses the baselines tuned on the training window under the
+base case and the trained PPO model as is. A scenario identical to the base case reuses
+its runs. The tuning cache hash leaves out the `training` and `evaluation` sections.
+
+**Why.** Plan 2.7 asks how the deployed policies behave when an assumption is wrong,
+not what the best policy for that assumption would be. Retuning on the holdout would
+also break the rule that the holdout is touched only by the evaluation. Settings that
+do not change the simulator should not invalidate tuned parameters.
+
+## ADR-038: Gate B scope and the Hybrid
+
+**Decision.** The gate judges raw `ppo` on the base case and every stress scenario.
+The floor grid is reported but excluded. The guarded PPO is judged by H4. Without
+`--stress` no segment can pass (`incomplete`). The Hybrid uses PPO only in segments
+that pass, otherwise the segment's best baseline in the base case. It is scored on the
+same holdout, and the summary says its numbers are optimistic.
+
+**Why.** Plan 4.3 requires "every stress scenario". The floor is a trade-off the
+company sets (plan 2.6), not a condition that went wrong. Judging the network without
+its fallback keeps the gate about what PPO learned.
+
+## ADR-039: How the hypotheses are operationalised
+
+**Decision.** H1 compares means. H2 needs medium velocity to have the largest positive
+saving, with a spread above `h2_uniform_tolerance_pp`. H3 needs paired intervals
+(floor 0.95 minus 0.90) above 0 for both worst-store fill rate and cost. H4 compares
+the cost increase from base to warehouse 0.85 + shocks, and the breaches. H5 needs a
+smaller mean absolute SNAP gap than the best baseline, with a paired interval below 0.
+Missing values, ties and overlapping intervals are `not supported`.
+
+**Why.** The plan states the hypotheses in words. Fixing the tests in code before
+looking at the results, and erring towards `not supported`, prevents a failure from
+being rounded into a pass.
+
+## ADR-040: Shock detector settings and velocity segments
+
+**Decision.** N = 5 days outside the 80% interval triggers the fallback; M = 7 normal
+days switch it back; inputs more than 1 day old count as stale. When the demand paths
+have no `segment` column (synthetic data), items are split by their mean `mu` with the
+sample's velocity thresholds, else terciles.
+
+**Why.** With an 80% interval a normal pair falls outside on 20% of days, so 5 in a row
+happens by chance about once in 3,000 pair-days; 7 days covers a typical weekly cycle
+before trusting the policy again. Both are pilot settings in config. They are not tuned
+on the holdout.

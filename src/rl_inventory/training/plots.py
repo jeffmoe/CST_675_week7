@@ -16,11 +16,14 @@ from pathlib import Path
 import pandas as pd
 from matplotlib.figure import Figure
 
+from rl_inventory.figure_style import BLUE_RAMP, CATEGORICAL, INK_SECONDARY, style_axes
+from rl_inventory.figure_style import DPI as STYLE_DPI
+
 logger = logging.getLogger(__name__)
 
 REWARD_FIGURE = "reward_over_time.png"
 COST_FILL_FIGURE = "cost_and_fill_over_time.png"
-DPI = 120
+DPI = STYLE_DPI
 
 
 class PlotError(ValueError):
@@ -65,8 +68,8 @@ def plot_reward_history(csv_path: Path, out_dir: Path, *, window: int = 10) -> l
 
     fig = Figure(figsize=(8, 4.5))
     ax = fig.add_subplot()
-    ax.plot(episodes, frame["reward"], color="#9fb7d6", linewidth=1, label="Reward per episode")
-    ax.plot(episodes, rolling, color="#1f4e8c", linewidth=2, label=f"Rolling mean ({window})")
+    ax.plot(episodes, frame["reward"], color=BLUE_RAMP[1], linewidth=1, label="Reward per episode")
+    ax.plot(episodes, rolling, color=BLUE_RAMP[4], linewidth=2, label=f"Rolling mean ({window})")
     if "shock" in frame.columns:
         shocked = frame["shock"] != ""
         if shocked.any():
@@ -74,37 +77,37 @@ def plot_reward_history(csv_path: Path, out_dir: Path, *, window: int = 10) -> l
                 episodes[shocked],
                 frame["reward"][shocked],
                 marker="x",
-                color="#c2571a",
+                color=CATEGORICAL[1],
                 zorder=3,
                 label="Shock episode",
             )
     ax.set_xlabel("Episodes")
-    ax.set_ylabel("Reward (mean scaled return per store-item)")
+    ax.set_ylabel("Reward (mean scaled return per store-item, unitless)")
     ax.set_title("Reward Over Time")
-    ax.grid(alpha=0.3)
-    ax.legend(loc="best")
+    style_axes(ax, grid_axis="both")
+    ax.legend(loc="best", frameon=False, labelcolor=INK_SECONDARY)
     fig.tight_layout()
     reward_path = out_dir / REWARD_FIGURE
     fig.savefig(reward_path, dpi=DPI)
 
     fig2 = Figure(figsize=(8, 6))
     cost_ax, fill_ax = fig2.subplots(2, 1, sharex=True)
-    cost_ax.plot(episodes, frame["total_cost"], color="#1f4e8c", linewidth=1.5)
-    cost_ax.set_ylabel("Total raw cost")
+    cost_ax.plot(episodes, frame["total_cost"], color=CATEGORICAL[0], linewidth=2)
+    cost_ax.set_ylabel("Total raw cost (currency units)")
     cost_ax.set_title("Cost and fill rate per episode")
-    cost_ax.grid(alpha=0.3)
-    fill_ax.plot(episodes, frame["fill_rate"], color="#1f4e8c", linewidth=1.5, label="Chain")
+    style_axes(cost_ax, grid_axis="both")
+    fill_ax.plot(episodes, frame["fill_rate"], color=CATEGORICAL[0], linewidth=2, label="Chain")
     fill_ax.plot(
         episodes,
         frame["worst_store_fill_rate"],
-        color="#c2571a",
-        linewidth=1.5,
+        color=CATEGORICAL[1],
+        linewidth=2,
         label="Worst store",
     )
     fill_ax.set_xlabel("Episodes")
-    fill_ax.set_ylabel("Fill rate")
-    fill_ax.grid(alpha=0.3)
-    fill_ax.legend(loc="lower right")
+    fill_ax.set_ylabel("Fill rate (share of demand sold)")
+    style_axes(fill_ax, grid_axis="both")
+    fill_ax.legend(loc="lower right", frameon=False, labelcolor=INK_SECONDARY)
     fig2.tight_layout()
     cost_path = out_dir / COST_FILL_FIGURE
     fig2.savefig(cost_path, dpi=DPI)

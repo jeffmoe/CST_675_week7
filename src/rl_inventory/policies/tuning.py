@@ -341,8 +341,14 @@ def panel_fingerprint(panel: PairPanel) -> str:
 
 
 def config_hash(config: Config, panel: PairPanel) -> str:
-    """Short hash of the config and panel: the cache key of tuned parameters."""
-    payload = json.dumps(config.model_dump(mode="json"), sort_keys=True)
+    """Short hash of the config and panel: the cache key of tuned parameters.
+
+    The ``training`` and ``evaluation`` sections do not change the tuning, so they are
+    left out: a different PPO setting or replication count reuses the cache.
+    """
+    payload = json.dumps(
+        config.model_dump(mode="json", exclude={"training", "evaluation"}), sort_keys=True
+    )
     h = hashlib.sha256(payload.encode())
     h.update(panel_fingerprint(panel).encode())
     return h.hexdigest()[:16]

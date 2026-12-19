@@ -195,6 +195,9 @@ class EnvConfig(_Frozen):
     max_days_of_cover: PositiveInt
     episode_length: PositiveInt
     spoilage: bool
+    transit_slots: PositiveInt = Field(
+        description="In-transit pipeline length and observation slots (fixed per model)."
+    )
     lead_time: LeadTimeConfig
     warehouse: WarehouseConfig
     smoothing: SmoothingConfig
@@ -212,6 +215,12 @@ class EnvConfig(_Frozen):
         if self.randomization.late_delay_max_days[0] < self.lead_time.late_delay_min_days:
             msg = "randomization.late_delay_max_days must not start below late_delay_min_days"
             raise ValueError(msg)
+        if self.transit_slots < self.max_lead_time_days:
+            msg = (
+                f"env.transit_slots ({self.transit_slots}) is shorter than the longest lead "
+                f"time ({self.max_lead_time_days} days)"
+            )
+            raise ValueError(msg)
         return self
 
     @property
@@ -221,7 +230,7 @@ class EnvConfig(_Frozen):
 
     @property
     def max_lead_time_days(self) -> int:
-        """Longest possible lead time: the in-transit pipeline length and slot count."""
+        """Longest lead time this config can produce; ``transit_slots`` must cover it."""
         delay = max(self.lead_time.late_delay_max_days, self.randomization.late_delay_max_days[1])
         return self.lead_time.base_days + delay
 
@@ -487,6 +496,95 @@ class BaselinesConfig(_Frozen):
     calibration: CalibrationConfig
 
 
+class ShockDetectionConfig(_Frozen):
+    """Shock detector and fallback switch (plan Sections 4.4 and 4.5)."""
+
+    interval: float = Field(gt=0, lt=1, description="Central forecast interval.")
+    trigger_days: PositiveInt = Field(description="N days outside the interval.")
+    recovery_days: PositiveInt = Field(description="M normal days to switch back.")
+    stale_after_days: NonNegativeInt
+
+
+class StressConfig(_Frozen):
+    """One-at-a-time stress scenarios from the base case (plan Section 2.7)."""
+
+    holding_rate: tuple[float, ...]
+    gross_margin: tuple[float, ...]
+    late_rate: tuple[float, ...]
+    base_lead_days: tuple[PositiveInt, ...]
+    warehouse_fill_rate: tuple[float, ...]
+    smoothing_cap: tuple[float | None, ...] = Field(description="None = no cap.")
+    shock_probability: float = Field(gt=0, le=1)
+    h4_warehouse_fill_rate: float = Field(gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> StressConfig:
+        shares = (*self.holding_rate, *self.late_rate)
+        if any(not 0 <= v <= 1 for v in shares):
+            msg = "stress holding_rate and late_rate values must lie in [0, 1]"
+            raise ValueError(msg)
+        if any(not 0 < v < 1 for v in self.gross_margin):
+            msg = "stress gross_margin values must lie in (0, 1)"
+            raise ValueError(msg)
+        if any(not 0 < v <= 1 for v in self.warehouse_fill_rate):
+            msg = "stress warehouse_fill_rate values must lie in (0, 1]"
+            raise ValueError(msg)
+        if any(v is not None and v < 0 for v in self.smoothing_cap):
+            msg = "stress smoothing_cap values must be non-negative"
+            raise ValueError(msg)
+        return self
+
+
+class ExplainConfig(_Frozen):
+    """Permutation importance of the observation features (plan Section 5)."""
+
+    n_states: PositiveInt
+    n_repeats: PositiveInt
+    top_k: PositiveInt
+
+
+class DiagnosticsConfig(_Frozen):
+    """Thresholds of the summary's strengths and weaknesses."""
+
+    min_entropy_bits: float = Field(ge=0)
+    max_top_action_share: float = Field(gt=0, le=1)
+    max_share_at_max_k: float = Field(ge=0, le=1)
+    hoarding_days_of_cover: float = Field(gt=0)
+
+
+class HypothesesConfig(_Frozen):
+    """Settings of the plan Section 7 hypothesis checks."""
+
+    h2_uniform_tolerance_pp: float = Field(ge=0)
+
+
+EVALUATION_POLICIES = ("base_stock", "ss", "capped_base_stock", "newsvendor")
+"""Baselines ``evaluation.baselines`` may name (plan Section 3.4)."""
+
+
+class EvaluationConfig(_Frozen):
+    """Holdout evaluation, stress tests and Gate B (plan Sections 4.3 to 4.5 and 7)."""
+
+    results_dir: Path
+    replications: PositiveInt
+    confidence: float = Field(gt=0, lt=1)
+    baselines: tuple[str, ...] = Field(min_length=1)
+    fill_rate_tolerance: float = Field(ge=0, le=1)
+    shock_detection: ShockDetectionConfig
+    stress: StressConfig
+    explain: ExplainConfig
+    diagnostics: DiagnosticsConfig
+    hypotheses: HypothesesConfig
+
+    @model_validator(mode="after")
+    def _check_baselines(self) -> EvaluationConfig:
+        unknown = sorted(set(self.baselines) - set(EVALUATION_POLICIES))
+        if unknown or len(set(self.baselines)) != len(self.baselines):
+            msg = f"evaluation.baselines must be distinct names from {EVALUATION_POLICIES}"
+            raise ValueError(msg)
+        return self
+
+
 Schedule = Literal["constant", "linear"]
 
 
@@ -579,9 +677,24 @@ class Config(_Frozen):
     data: DataConfig
     demand: DemandConfig
     baselines: BaselinesConfig
+    evaluation: EvaluationConfig
     training: TrainingConfig | None = Field(
         default=None, description="Set by configs/ppo.yaml or configs/smoke.yaml."
     )
+
+    @model_validator(mode="after")
+    def _check_stress_lead_times(self) -> Config:
+        stress = self.evaluation.stress
+        lead = self.env.lead_time
+        delay = max(lead.late_delay_max_days, self.env.randomization.late_delay_max_days[1])
+        longest = max((*stress.base_lead_days, lead.base_days)) + delay
+        if self.env.transit_slots < longest:
+            msg = (
+                f"env.transit_slots ({self.env.transit_slots}) cannot hold the stress lead "
+                f"time of {longest} days (evaluation.stress.base_lead_days + delay)"
+            )
+            raise ValueError(msg)
+        return self
 
     def require_training(self) -> TrainingConfig:
         """The training section.

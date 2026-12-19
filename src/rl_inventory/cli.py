@@ -4,7 +4,8 @@
 ``rl-inventory decensor``, ``demand fit`` and ``demand gate-a`` build and check the demand
 model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
 the baseline policies; ``rl-inventory train`` trains the shared policy and
-``rl-inventory plot-training`` draws its curves. The other subcommands are still
+``rl-inventory plot-training`` draws its curves; ``rl-inventory evaluate`` runs the
+holdout evaluation, stress tests and Gate B. The other subcommands are still
 stubs: they log that they are not implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
 
@@ -30,6 +31,8 @@ from rl_inventory.demand.impute import ImputeError
 from rl_inventory.demand.pipeline import DemandPipelineError, run_decensor, run_fit, run_gate_a
 from rl_inventory.env.engine import EngineError
 from rl_inventory.env.scenario import ScenarioError
+from rl_inventory.evaluation.pipeline import evaluate
+from rl_inventory.evaluation.runner import EvaluationError
 from rl_inventory.policies.base import PolicyError
 from rl_inventory.policies.calibrate_k import CalibrationError
 from rl_inventory.policies.pipeline import POLICIES, run_calibrate_k, run_simulate, run_tune
@@ -53,7 +56,7 @@ SUBCOMMANDS: dict[str, str] = {
     "baselines": "Calibrate K, tune and simulate the baseline policies (plan 2.7, 3.4).",
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
-    "evaluate": "Compare PPO with the baselines at the validation gate (plan 4.3).",
+    "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
     "teardown": "Delete SageMaker endpoints and other billable AWS resources.",
 }
@@ -129,6 +132,21 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "train":
             for flag in ("--data-dir", "--model-dir", "--output-dir", "--checkpoint-dir"):
                 sub.add_argument(flag, type=Path, default=None, help="default: from the config")
+        if name == "evaluate":
+            sub.add_argument(
+                "--model",
+                type=Path,
+                required=True,
+                help="model folder (best_model.zip) or a model .zip",
+            )
+            sub.add_argument("--run-id", required=True, help="results/eval/<run-id>/")
+            sub.add_argument("--stress", action="store_true", help="also run the stress scenarios")
+            sub.add_argument(
+                "--replications",
+                type=_positive_int,
+                default=None,
+                help="default: evaluation.replications",
+            )
         if name == "plot-training":
             sub.add_argument("run_dir", type=Path, help="run folder with reward_history.csv")
             sub.add_argument("--out", type=Path, default=None, help="default: figures_dir")
@@ -183,6 +201,22 @@ def _train(config: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        msg = f"must be at least 1, got {value}"
+        raise argparse.ArgumentTypeError(msg)
+    return number
+
+
+def _evaluate(config: Config, args: argparse.Namespace) -> int:
+    out = evaluate(
+        config, args.model, args.run_id, stress=args.stress, replications=args.replications
+    )
+    logger.info("summary: %s", out / "summary.md")
+    return EXIT_OK
+
+
 def _plot_training(config: Config, args: argparse.Namespace) -> int:
     t = config.training
     out = args.out or (t.figures_dir if t is not None else Path("results") / "figures")
@@ -229,6 +263,7 @@ HANDLERS: dict[tuple[str, str | None], Handler] = {
     ("baselines", "simulate"): _baselines_simulate,
     ("train", None): _train,
     ("plot-training", None): _plot_training,
+    ("evaluate", None): _evaluate,
 }
 """Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
 
@@ -252,6 +287,7 @@ _HANDLED_ERRORS = (
     EngineError,
     TrainingError,
     PlotError,
+    EvaluationError,
 )
 
 
