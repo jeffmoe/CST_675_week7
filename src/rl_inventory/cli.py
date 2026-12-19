@@ -5,7 +5,8 @@
 model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
 the baseline policies; ``rl-inventory train`` trains the shared policy and
 ``rl-inventory plot-training`` draws its curves; ``rl-inventory evaluate`` runs the
-holdout evaluation, stress tests and Gate B. The other subcommands are still
+holdout evaluation, stress tests and Gate B; ``rl-inventory teardown`` is
+``scripts/deprovision.sh``. The other subcommands are still
 stubs: they log that they are not implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
 """
 
@@ -13,12 +14,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from rl_inventory import __version__
+from rl_inventory.aws.teardown import main as teardown_main
 from rl_inventory.config import Config, ConfigError, load_config
 from rl_inventory.data.download import DownloadError, download_m5
 from rl_inventory.data.prepare import PrepareError, prepare
@@ -58,7 +61,10 @@ SUBCOMMANDS: dict[str, str] = {
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
     "deploy": "Deploy the trained policy to a SageMaker endpoint.",
-    "teardown": "Delete SageMaker endpoints and other billable AWS resources.",
+    "teardown": (
+        "Remove every billable AWS resource (same as scripts/deprovision.sh; "
+        "`rl-inventory teardown --help`)."
+    ),
 }
 
 DATA_ACTIONS: dict[str, str] = {
@@ -305,7 +311,11 @@ def run_command(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return the process exit code."""
-    args = build_parser().parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if tokens[:1] == ["teardown"]:
+        # Same options as scripts/deprovision.sh (no config needed).
+        return teardown_main(tokens[1:])
+    args = build_parser().parse_args(tokens)
     logging.basicConfig(
         level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )

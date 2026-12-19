@@ -343,9 +343,15 @@ mypy-boto3-cloudformation==1.45.0
     # via boto3-stubs
 mypy-boto3-iam==1.45.3
     # via boto3-stubs
+mypy-boto3-logs==1.45.3
+    # via boto3-stubs
+mypy-boto3-resourcegroupstaggingapi==1.45.0
+    # via boto3-stubs
 mypy-boto3-s3==1.45.0
     # via boto3-stubs
 mypy-boto3-sagemaker==1.45.2
+    # via boto3-stubs
+mypy-boto3-sts==1.45.0
     # via boto3-stubs
 mypy-extensions==1.2.0
     # via
@@ -814,8 +820,11 @@ typing-extensions==4.16.0
     #   mypy
     #   mypy-boto3-cloudformation
     #   mypy-boto3-iam
+    #   mypy-boto3-logs
+    #   mypy-boto3-resourcegroupstaggingapi
     #   mypy-boto3-s3
     #   mypy-boto3-sagemaker
+    #   mypy-boto3-sts
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core

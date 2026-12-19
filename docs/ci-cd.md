@@ -18,7 +18,7 @@ machine.
 | `typecheck` | `ci-typecheck` | `mypy --strict` on `src/` and `scripts/` | Any type error |
 | `test (py3.10)`, `test (py3.11)` | `ci-test` | pytest without the `slow` and `aws` markers, coverage gate from `pyproject.toml` (85%). Uploads `coverage.xml` and `junit.xml` as the `test-reports-py*` artifacts | A test fails or coverage drops below 85% |
 | `security (py3.10/3.11/3.12)` | `ci-security` | `bandit -r src -ll` (medium severity and up), `pip-audit` on `requirements/runtime.txt` | A medium or high bandit finding, or a known vulnerability in a pinned runtime package |
-| `infra-lint` | `ci-infra-lint` | `cfn-lint` on `infra/**/*.yaml` and `*.yml` | A template error. Skips cleanly while `infra/` has no templates |
+| `infra-lint` | `ci-infra-lint` | `cfn-lint` on `infra/**/*.yaml` and `*.yml` (now `infra/stack.yaml`, see `docs/aws.md`) | A template error. Skips cleanly when `infra/` has no templates |
 | `commit-hygiene` | `hygiene` | Every commit in the PR (`base..head`, full history checkout), plus the PR title and body | Any `Co-authored-by` trailer, a "Generated with" or "Created with/by" line naming an AI tool, or the robot emoji |
 | `ci-pass` | none | The gate, described below | Any job above failed, was cancelled, or was skipped when it should have run |
 

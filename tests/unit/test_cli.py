@@ -35,7 +35,7 @@ EXPECTED = [
     "deploy",
     "teardown",
 ]
-STUBS = ["deploy", "teardown"]
+STUBS = ["deploy"]
 ACTIONS = ["download", "prepare", "validate", "sample"]
 
 
@@ -71,6 +71,24 @@ def test_stub_logs_and_exits_2(command: str, caplog: pytest.LogCaptureFixture) -
     assert code == EXIT_NOT_IMPLEMENTED == 2
     assert "not implemented" in caplog.text
     assert command in caplog.text
+
+
+def test_teardown_runs_the_aws_teardown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from rl_inventory import cli
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "teardown_main", lambda argv: seen.append(list(argv)) or 0)
+    assert main(["teardown", "--dry-run", "--region", "eu-west-1"]) == 0
+    assert seen == [["--dry-run", "--region", "eu-west-1"]]
+
+
+def test_teardown_help(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["teardown", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "--keep-data" in out
+    assert "--dry-run" in out
 
 
 def test_no_subcommand_is_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
