@@ -661,3 +661,48 @@ on the holdout.
 - **Upgrading.** For production serving, build a custom image from the 2.15 training
   image with the inference toolkit, or use serverless inference with that image. Then
   change `sagemaker.endpoint.framework_version` and pass an `image_uri`.
+
+## ADR-043: The SageMaker notebook: package calls, DRY_RUN and two read permissions
+
+**Context.** The brief asks for the work to be shown in a SageMaker notebook. A notebook
+full of logic is hard to test, and a cell that reaches AWS by accident costs money.
+
+**Decision.**
+- **Logic lives in the package.** `notebooks/rl_inventory_sagemaker.ipynb` calls
+  `rl_inventory.notebook` (`runtime`, `walkthrough`, `export`), which the unit tests
+  cover. The notebook keeps the brief's snippets as written:
+  - `rl_hyperparameters`;
+  - `rl_estimator.fit({"training": ...})`;
+  - the "Reward Over Time" plot;
+  - `predictor = deploy(...)` on one `ml.m5.large`.
+- **`DRY_RUN`.** When set, the variable decides. When unset, it is off on a SageMaker
+  notebook instance (detected by `/opt/ml/metadata/resource-metadata.json`) and on
+  everywhere else. In a dry run:
+  - a local estimator trains in the kernel;
+  - the evaluation runs on the local model;
+  - the handlers are called directly, behind a stand-in SageMaker client, so
+    `endpoint_session`'s real teardown code runs too.
+
+  CI executes the notebook with nbmake and `DRY_RUN=1` on synthetic paths. The
+  generator moved from the test fixtures to `rl_inventory.data.synthetic`.
+- **Training metrics come from the logs.** The notebook parses the job's CloudWatch log
+  streams with the regexes of its `metric_definitions`. The execution role may already
+  read `/aws/sagemaker/*` logs; the CloudWatch metrics API would need
+  `cloudwatch:GetMetricStatistics` on `*`.
+- **Two read permissions for the execution role.**
+  - `cloudformation:DescribeStacks` on this stack only, so the notebook can read the
+    bucket and role from the stack outputs. The instance has no `.env.aws`.
+  - `sagemaker:ListEndpoints` on `*`, the only resource it accepts, for the clean-up
+    check.
+
+  Without them, the notebook falls back: it derives the names from the stack's naming
+  rule, and asks for `scripts/aws_status.sh` instead of the endpoint check.
+- **Not `rl_estimator.deploy`.** The training image is not built for serving (ADR-042).
+  The notebook deploys a `PyTorchModel` with the same arguments as the brief.
+
+**Consequences.**
+- A stack created before this change needs `scripts/provision.sh` again to gain the two
+  permissions.
+- Dry-run results are on synthetic data and are not evidence about M5.
+- The exported HTML is the submission artifact. It is written to `results/notebook/`,
+  which git ignores, and it is refused for a dry run.

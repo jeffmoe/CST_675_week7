@@ -244,6 +244,17 @@ Resources:
                   - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:model/${ProjectName}*"
                   - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint-config/${ProjectName}*"
                   - !Sub "arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/${ProjectName}*"
+              - Sid: ListEndpoints
+                # The notebook's clean-up check. List actions have no resource-level
+                # permissions; this one returns endpoint names and states only.
+                Effect: Allow
+                Action: sagemaker:ListEndpoints
+                Resource: "*"
+              - Sid: ReadOwnStack
+                # The notebook reads the bucket and role from the stack outputs.
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ProjectName}/*"
               - Sid: OwnNotebook
                 # The SDK's get_execution_role() describes the notebook; the idle
                 # auto-stop stops it.

@@ -15,7 +15,8 @@ Walmart's M5 sales data is the running example. The design is in
 > Gate B (`rl-inventory evaluate`) and the minimal AWS footprint with provisioning and
 > teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) and SageMaker training
 > jobs (`rl-inventory aws train | monitor | fetch`) and a deploy, evaluate and delete
-> run on a SageMaker endpoint (`rl-inventory aws deploy-eval`) exist.
+> run on a SageMaker endpoint (`rl-inventory aws deploy-eval`) and the SageMaker
+> notebook (`notebooks/rl_inventory_sagemaker.ipynb`) exist.
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
@@ -250,6 +251,19 @@ or are stale get the base-stock order instead (plan 4.5); see ADR-042.
 rl-inventory aws deploy-eval --job <job> --config configs/ppo.yaml --samples 200
 ```
 
+`notebooks/rl_inventory_sagemaker.ipynb` runs brief Steps 1 to 4 on the notebook
+instance:
+- the environment;
+- the hyperparameters;
+- training and CloudWatch monitoring;
+- evaluation;
+- the endpoint;
+- retraining;
+- clean-up.
+
+Its cells call `rl_inventory.notebook`. With `DRY_RUN=1` it runs anywhere without AWS
+(`make ci-notebook`). See the Notebook section of [docs/aws.md](docs/aws.md).
+
 ## CI/CD
 
 CI/CD (GitHub Actions), the `ci-pass` gate, branch protection and releases are
@@ -269,7 +283,8 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
-| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring; serving handlers and deploy-eval | assignment Steps 1 to 3 |
+| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring; serving handlers and deploy-eval |
+| `rl_inventory.notebook` | The SageMaker notebook's run context, sections and HTML export | assignment Steps 1 to 4 | assignment Steps 1 to 3 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
 (CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,

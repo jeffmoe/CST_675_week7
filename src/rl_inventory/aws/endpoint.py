@@ -148,15 +148,20 @@ def build_model(kwargs: Mapping[str, Any], session: Any) -> Any:
     return PyTorchModel(sagemaker_session=session, **kwargs)
 
 
-def deploy(model: Any, kwargs: Mapping[str, Any]) -> None:
-    """``model.deploy(...)``; blocks until the endpoint is ``InService``."""
+def deploy(model: Any, kwargs: Mapping[str, Any]) -> Any:
+    """``model.deploy(...)``; blocks until the endpoint is ``InService``.
+
+    Returns:
+        The SDK's ``Predictor`` (whatever ``model.deploy`` returns).
+    """
     logger.info(
         "deploying %s on %s (this takes several minutes)",
         kwargs["endpoint_name"],
         kwargs["instance_type"],
     )
-    model.deploy(**kwargs)
+    predictor = model.deploy(**kwargs)
     logger.info("endpoint %s is InService", kwargs["endpoint_name"])
+    return predictor
 
 
 # --- teardown ---------------------------------------------------------------------------
@@ -540,7 +545,7 @@ def deploy_eval(
     sm_session = sagemaker_session_factory or sagemaker_session
     began = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="rl-inventory-serving-") as tmp:
-        bundle = package_serving(Path(tmp) / "code", _py(ep.py_version))
+        bundle = package_serving(Path(tmp) / "code", python_version(ep.py_version))
         logger.info("serving bundle: %d files", len(bundle_files(bundle)))
         model = model_factory(
             model_kwargs(config, env, bundle, model_data, names), sm_session(boto, env.bucket)
@@ -575,7 +580,8 @@ def deploy_eval(
     return result
 
 
-def _py(py_version: str) -> str:
+def python_version(py_version: str) -> str:
+    """``py312`` -> ``3.12`` (the image's Python, for the container requirements)."""
     digits = py_version[2:]
     return f"{digits[0]}.{digits[1:]}"
 
