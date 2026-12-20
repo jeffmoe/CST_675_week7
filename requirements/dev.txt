@@ -465,7 +465,7 @@ packageurl-python==0.17.6
     # via
     #   cyclonedx-bom
     #   cyclonedx-python-lib
-packaging==24.2
+packaging==26.4
     # via
     #   rl-inventory (pyproject.toml)
     #   build
