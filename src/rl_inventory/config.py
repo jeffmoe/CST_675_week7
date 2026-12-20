@@ -754,12 +754,40 @@ class ExperimentsConfig(_Frozen):
     rolling_window: PositiveInt = Field(description="Episodes in the reward curve's mean.")
 
 
+class ReportConfig(_Frozen):
+    """The implementation report of ``rl-inventory report build`` (configs/report.yaml).
+
+    The run folders come from the other sections: ``evaluation.results_dir``,
+    ``sagemaker.results_dir``, ``sagemaker.endpoint.results_dir`` and
+    ``experiments.results_dir``.
+    """
+
+    template: Path = Field(description="The Jinja2 template, e.g. docs/report/report.md.j2.")
+    out_dir: Path = Field(description="report.md, report.docx and figures/ go here.")
+    run_id: str = Field(
+        min_length=1, description="The evaluated job: results/eval, training and endpoint."
+    )
+    sweep_dir: Path | None = Field(
+        default=None, description="Round-2 experiment files; its comparison.json is read."
+    )
+    after_run_id: str | None = Field(
+        default=None, description="The round-2 winner's evaluation, when there is one."
+    )
+    sources: Path | None = Field(
+        default=None, description="Allowed reference list for scripts/check_citations.py."
+    )
+
+
 class Config(_Frozen):
     """Root configuration."""
 
     seed: NonNegativeInt
     costs: CostConfig
-    reward: RewardConfig
+    reward: RewardConfig | None = Field(
+        default=None,
+        description="Training-only shaping (ADR-044); None = off, as in configs saved "
+        "with models trained before the section existed.",
+    )
     env: EnvConfig
     rl: RLConfig
     data: DataConfig
@@ -772,7 +800,12 @@ class Config(_Frozen):
     sagemaker: SageMakerConfig | None = Field(
         default=None, description="SageMaker training job settings (configs/base.yaml)."
     )
-    experiments: ExperimentsConfig
+    experiments: ExperimentsConfig | None = Field(
+        default=None, description="Sweep settings (configs/base.yaml); None in saved model configs."
+    )
+    report: ReportConfig | None = Field(
+        default=None, description="Set by configs/report.yaml for `rl-inventory report build`."
+    )
 
     @model_validator(mode="after")
     def _check_on_sale_days(self) -> Config:
@@ -807,6 +840,28 @@ class Config(_Frozen):
             )
             raise ValueError(msg)
         return self
+
+    def require_experiments(self) -> ExperimentsConfig:
+        """The experiments section.
+
+        Raises:
+            ConfigError: If the config has none (configs/base.yaml defines it).
+        """
+        if self.experiments is None:
+            msg = "no experiments settings: configs/base.yaml defines the experiments section"
+            raise ConfigError(msg)
+        return self.experiments
+
+    def require_report(self) -> ReportConfig:
+        """The report section.
+
+        Raises:
+            ConfigError: If no report config was given.
+        """
+        if self.report is None:
+            msg = "no report settings: pass --config configs/report.yaml"
+            raise ConfigError(msg)
+        return self.report
 
     def require_training(self) -> TrainingConfig:
         """The training section.

@@ -1,0 +1,21 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: excess-cover
+description: 'The reward refinement for the too-risky case. On the holdout PPO holds 12.9
+  days of cover against 11.1 for Newsvendor, and holding is 16,106 of its 19,763 total cost
+  (81%) against 9,762 of 16,294 for Newsvendor, while its fill rate (0.9983) is already above
+  Newsvendor''s (0.9971) and the floor never binds. The deterministic policy still picks k
+  = 21 on 6.1% of pair-days. A penalty of 0.002 x price per unit-day above 14 days of cover
+  (about four times the daily holding rate of 0.25 x 0.76 / 365 = 0.00052 x price) makes the
+  learner pay for the stock it rarely sells. The floor penalty targets the opposite case and
+  is not run.
+
+  '
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides:
+  reward.excess_cover_penalty: 0.002
+  reward.excess_cover_days: 14.0
+total_timesteps: 6000000

@@ -9,6 +9,26 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Implementation report (`docs/evaluation-report`):
+  - `rl-inventory report build --config configs/report.yaml [--docx]`
+    (`rl_inventory.report`): renders `docs/report/report.md.j2` from the evaluation,
+    training, endpoint, demand and sweep result files, copies the figures it places to
+    `docs/report/figures/`, and fails, writing nothing, on any missing file, value or
+    figure. `--docx` writes `docs/report/report.docx` with APA 7 styles through pandoc,
+    or python-docx without it (ADR-046).
+  - `docs/report/report.md.j2` and the generated `report.md`, figures and
+    `README.md`.
+  - `scripts/check_citations.py`: APA 7 in-text citations against the reference list,
+    "et al." and two-author rules, alphabetical order, no `TODO-CITE`, optional
+    `--sources` and `--docx` (hanging indents). Run by `make lint` and the CI lint job;
+    `make citations` adds the source list and the Word file.
+  - `report` config section (`configs/report.yaml`); `jinja2` runtime dependency and
+    `python-docx` dev dependency.
+  - `rl-inventory aws fetch` writes `job_summary.json`; `experiments compare` writes
+    `comparison.json`.
+  - `configs/experiments/round2-short/`: the round 2 experiments at 6M timesteps and one
+    seed, with a `control` run; results in `docs/experiments/round-2-diagnosis.md`.
+
 - Tuning round 2 (`exp/tuning-round-2`):
   - `reward.floor_breach_penalty` and `reward.excess_cover_penalty` (with
     `reward.excess_cover_days`): optional training-only shaping terms, 0 by default, in
@@ -185,6 +205,10 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- The endpoint's `input_fn` takes exactly `(body, content_type)`. With an optional third
+  parameter the inference toolkit passed its `Context` there and every request returned
+  500. Parsing with an explicit model moved to `read_request`.
+
 - `rl-inventory data sample` draws only items on sale at every store for the last
   `data.sample.min_on_sale_days` (1,095) training days. On the real M5 data the sample
   held items launched in 2015 and 2016, so `baselines tune` and PPO training found no
@@ -196,6 +220,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   cache that `evaluate` reads.
 
 ### Changed
+
+- The `reward` and `experiments` config sections are optional (`require_experiments()`
+  for the sweep commands); without `reward` the shaping terms are zero. An experiment
+  file may have empty `overrides` (a control run) and its own `total_timesteps`, shared
+  by every file of the sweep. `experiments compare` leaves the reference job out of the
+  experiment runs.
 
 - `training_job.copy_code` builds the code bundle for both training and serving.
 - `training_job.prepared_job` yields the built estimator without starting it (the

@@ -52,7 +52,7 @@ jobs:
           cache-dependency-path: requirements/*.txt
       - name: Install lint tools (versions pinned by the dev lock)
         run: python -m pip install -c requirements/dev.txt ruff nbstripout shellcheck-py actionlint-py
-      - name: ruff, shellcheck, nbstripout --verify, actionlint
+      - name: ruff, citation check, shellcheck, nbstripout --verify, actionlint
         run: make ci-lint
 
   typecheck:

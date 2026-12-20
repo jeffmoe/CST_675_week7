@@ -296,3 +296,59 @@ def test_cli_compare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ["experiments", "compare", "--dir", "configs/round2", "--reference-job", "x"]
     )
     assert missing == 1
+
+
+def test_a_control_job_in_the_manifest_is_the_reference_not_an_experiment(
+    tmp_path: Path,
+) -> None:
+    training, experiments, folder = fixture_sweep(
+        tmp_path, {"a": [(18000.0, 0.999)]}, reference=(19294.6, 0.99805)
+    )
+    manifest = experiments / "round2" / "sweep.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["jobs"].append({"experiment": "control", "seed": SEEDS[0], "job_name": REF})
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    result = cmp.compare(
+        cmp.CompareArgs(folder, REF),
+        training_results=training,
+        experiments_results=experiments,
+        fill_tolerance=0.0,
+        window=2,
+        expected_seeds=1,
+    )
+    assert [s.experiment for s in result.summaries] == ["a"]
+    assert result.winner is not None
+
+
+def test_the_comparison_is_also_written_as_json(tmp_path: Path) -> None:
+    result = run_compare(
+        tmp_path,
+        {"ent-low": [(18000.0, 0.9982)] * 3, "solo": [(18500.0, 0.999)] * 2},
+    )
+    record = json.loads((result.comparison.parent / cmp.COMPARISON_JSON).read_text("utf-8"))
+    assert record["sweep"] == "round2"
+    assert record["winner"] == "ent-low"
+    assert record["reference"]["job"] == REF
+    assert record["reference"]["cost"] == pytest.approx(19294.6)
+    by_name = {e["experiment"]: e for e in record["experiments"]}
+    assert by_name["ent-low"]["cost_sd"] == pytest.approx(0.0)
+    assert not by_name["solo"]["qualifies"]
+    assert len(record["runs"]) == 5
+    assert {"job", "seed", "cost", "fill_rate", "final_cost"} <= set(record["runs"][0])
+
+
+def test_one_seed_has_no_standard_deviation_in_the_json(tmp_path: Path) -> None:
+    training, experiments, folder = fixture_sweep(
+        tmp_path, {"a": [(19500.0, 0.999)]}, reference=(19294.6, 0.99805)
+    )
+    cmp.compare(
+        cmp.CompareArgs(folder, REF),
+        training_results=training,
+        experiments_results=experiments,
+        fill_tolerance=0.0,
+        window=2,
+        expected_seeds=1,
+    )
+    record = json.loads((experiments / "round2" / cmp.COMPARISON_JSON).read_text("utf-8"))
+    assert record["experiments"][0]["cost_sd"] is None
+    assert record["winner"] is None

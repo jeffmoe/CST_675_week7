@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import sys
@@ -271,7 +272,7 @@ def test_invalid_requests_are_400(model: inf.ServingModel, payload: str, match: 
 
 
 def test_input_fn_can_validate_against_the_model(model: inf.ServingModel) -> None:
-    request = inf.input_fn(body([record()]).encode(), "application/json; charset=utf-8", model)
+    request = inf.read_request(body([record()]).encode(), "application/json; charset=utf-8", model)
     assert isinstance(request, inf.InferenceRequest)
     assert inf.predict_fn(request, model).predictions[0].policy_used == "policy"
 
@@ -413,3 +414,11 @@ def test_allocation_of_policy_orders_uses_lead_time_demand(model: inf.ServingMod
     assert all(r["shipped_qty"] == 0 for r in out["predictions"])
     ordered = sum(r["order_qty"] for r in out["predictions"])
     assert bool(out["floor_shortfalls"]) == (ordered > 0)
+
+
+def test_handlers_take_exactly_the_toolkit_arguments() -> None:
+    # The serving toolkit passes its Context as an extra last argument to any handler with
+    # one more parameter than it supplies; a third input_fn parameter would get that object.
+    supplied = {"model_fn": 1, "input_fn": 2, "predict_fn": 2, "output_fn": 2}
+    for name, n in supplied.items():
+        assert len(inspect.signature(getattr(inf, name)).parameters) == n, name

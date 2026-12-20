@@ -43,7 +43,7 @@ def units_above_cover(on_hand: npt.ArrayLike, mu: npt.ArrayLike, cover_days: flo
 
 
 def shaping_cost(
-    reward: RewardConfig,
+    reward: RewardConfig | None,
     *,
     floor: float,
     demand: npt.ArrayLike,
@@ -55,7 +55,7 @@ def shaping_cost(
     """Extra learning cost per pair for one day, in currency (0 when both terms are off).
 
     Args:
-        reward: The penalty settings.
+        reward: The penalty settings; None means both terms are off.
         floor: The store fill-rate floor (``env.floor``).
         demand: The day's demand per pair.
         sales: The day's sales per pair.
@@ -68,6 +68,8 @@ def shaping_cost(
     """
     price = np.asarray(unit_price, dtype=np.float64)
     extra: FloatArray = np.zeros(price.shape, dtype=np.float64)
+    if reward is None:
+        return extra
     if reward.floor_breach_penalty > 0:
         extra += reward.floor_breach_penalty * price * units_below_floor(demand, sales, floor)
     if reward.excess_cover_penalty > 0:

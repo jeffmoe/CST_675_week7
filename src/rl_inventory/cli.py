@@ -5,7 +5,9 @@
 model; ``rl-inventory baselines calibrate-k | tune | simulate`` calibrate K, tune and run
 the baseline policies; ``rl-inventory train`` trains the shared policy and
 ``rl-inventory plot-training`` draws its curves; ``rl-inventory evaluate`` runs the
-holdout evaluation, stress tests and Gate B; ``rl-inventory aws train | monitor | fetch``
+holdout evaluation, stress tests and Gate B; ``rl-inventory experiments compare`` picks a
+sweep's winner; ``rl-inventory report build`` renders the implementation report;
+``rl-inventory aws train | monitor | fetch``
 run and follow SageMaker training jobs; ``rl-inventory teardown`` is
 ``scripts/deprovision.sh``. The other subcommands are still
 stubs: they log that they are not implemented and exit with :data:`EXIT_NOT_IMPLEMENTED`.
@@ -48,6 +50,8 @@ from rl_inventory.policies.calibrate_k import CalibrationError
 from rl_inventory.policies.pipeline import POLICIES, run_calibrate_k, run_simulate, run_tune
 from rl_inventory.policies.simulate import SimulationError
 from rl_inventory.policies.tuning import TuningError
+from rl_inventory.report.build import build as build_report
+from rl_inventory.report.render import ReportError
 from rl_inventory.training.plots import PlotError, find_history, plot_reward_history
 from rl_inventory.training.train import RunPaths, TrainArgs, TrainingError, train
 
@@ -68,6 +72,7 @@ SUBCOMMANDS: dict[str, str] = {
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
     "experiments": "Compare a sweep's runs on the validation slice and pick the winner.",
+    "report": "Render the implementation report from the saved results (docs/report/).",
     "aws": (
         "SageMaker training jobs and endpoint runs: train, monitor, fetch, deploy-eval "
         "(`rl-inventory aws --help`; docs/aws.md)."
@@ -107,11 +112,19 @@ EXPERIMENT_ACTIONS: dict[str, str] = {
     ),
 }
 
+REPORT_ACTIONS: dict[str, str] = {
+    "build": (
+        "Render docs/report/report.md from the results, copy its figures; fail on any "
+        "missing number or figure (--config configs/report.yaml)."
+    ),
+}
+
 NESTED_ACTIONS: dict[str, dict[str, str]] = {
     "data": DATA_ACTIONS,
     "demand": DEMAND_ACTIONS,
     "baselines": BASELINE_ACTIONS,
     "experiments": EXPERIMENT_ACTIONS,
+    "report": REPORT_ACTIONS,
 }
 
 
@@ -158,6 +171,12 @@ def build_parser() -> argparse.ArgumentParser:
                     sub.add_argument("--period", required=True, choices=["train", "holdout"])
                 if (name, action) == ("experiments", "compare"):
                     _compare_arguments(sub)
+                if (name, action) == ("report", "build"):
+                    sub.add_argument(
+                        "--docx",
+                        action="store_true",
+                        help="also write report.docx (pandoc if installed, else python-docx)",
+                    )
             continue
         sub = subparsers.add_parser(name, parents=[common], help=summary, description=summary)
         if name == "train":
@@ -272,7 +291,7 @@ def _compare_arguments(sub: argparse.ArgumentParser) -> None:
 
 
 def _experiments_compare(config: Config, args: argparse.Namespace) -> int:
-    specs = load_sweep(args.dir, config.experiments.max_runs)
+    specs = load_sweep(args.dir, config.require_experiments().max_runs)
     base = load_config(specs[0].base_config, args.overrides)
     training = base.require_training()
     results = base.require_sagemaker().results_dir
@@ -288,12 +307,17 @@ def _experiments_compare(config: Config, args: argparse.Namespace) -> int:
     compare(
         CompareArgs(args.dir, args.reference_job, args.before_eval, args.after_eval),
         training_results=results,
-        experiments_results=config.experiments.results_dir,
+        experiments_results=config.require_experiments().results_dir,
         fill_tolerance=training.evaluation.fill_rate_tolerance,
-        window=config.experiments.rolling_window,
+        window=config.require_experiments().rolling_window,
         expected_seeds=len(specs[0].seeds),
         fetch=fetch,
     )
+    return EXIT_OK
+
+
+def _report_build(config: Config, args: argparse.Namespace) -> int:
+    build_report(config, docx=args.docx)
     return EXIT_OK
 
 
@@ -337,6 +361,7 @@ HANDLERS: dict[tuple[str, str | None], Handler] = {
     ("plot-training", None): _plot_training,
     ("evaluate", None): _evaluate,
     ("experiments", "compare"): _experiments_compare,
+    ("report", "build"): _report_build,
 }
 """Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
 
@@ -362,6 +387,7 @@ _HANDLED_ERRORS = (
     PlotError,
     EvaluationError,
     ExperimentError,
+    ReportError,
 )
 
 

@@ -1,0 +1,18 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: gamma-095
+description: 'The brief''s discount, 0.95, against the current 0.99. A day''s order arrives
+  within the lead time plus a late delay (at most about a week) and covers at most 21 days,
+  so a horizon of about 20 days (1 / (1 - 0.95)) spans the consequences of one decision, where
+  0.99 spreads credit over about 100 days. The value loss rose from 0.095 mid-run to 0.144
+  at the end and explained variance slipped from 0.90 to 0.87; a shorter horizon should make
+  the value targets easier to fit.
+
+  '
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides:
+  rl.gamma: 0.95
+total_timesteps: 6000000

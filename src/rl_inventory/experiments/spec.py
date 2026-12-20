@@ -10,10 +10,14 @@ seed. For example::
     overrides:
       training.ppo.learning_rate: 1.0e-3
 
-Every experiment of a sweep must use the same base config and seeds, so runs differ only
-in their overrides and are paired by seed. Overrides may not touch what the comparison
-holds fixed: the seed (set by ``seeds``), the data and sample, the validation slice, the
-holdout evaluation, the SageMaker settings or the step budget.
+Every experiment of a sweep must use the same base config, seeds and step budget
+(``total_timesteps``, optional), so runs differ only in their overrides and are paired by
+seed. An experiment with no overrides is a control: the base config at the sweep's
+budget, the fair reference when the budget is shorter than the base config's.
+
+Overrides may not touch what the comparison holds fixed: the seed (set by ``seeds``), the
+step budget (set by ``total_timesteps``), the data and sample, the validation slice, the
+holdout evaluation or the SageMaker settings.
 """
 
 from __future__ import annotations
@@ -25,7 +29,15 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PositiveInt,
+    ValidationError,
+    field_validator,
+)
 
 from rl_inventory.aws.training_job import hyperparameter_text, resolve_training_config
 from rl_inventory.config import Config, ConfigError
@@ -64,7 +76,9 @@ class ExperimentSpec(BaseModel):
         description: The change and why the diagnosis suggests it.
         base_config: Training config the overrides apply to (``configs/ppo.yaml``).
         seeds: Training seeds; one job per seed.
-        overrides: Dotted config paths and their new values.
+        overrides: Dotted config paths and their new values; empty for a control run
+            (the base config unchanged).
+        total_timesteps: Shared step budget of the sweep, or None for the base config's.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -73,7 +87,10 @@ class ExperimentSpec(BaseModel):
     description: str = Field(min_length=1)
     base_config: Path
     seeds: tuple[NonNegativeInt, ...] = Field(min_length=1)
-    overrides: dict[str, Any] = Field(min_length=1)
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    total_timesteps: PositiveInt | None = None
+    """Step budget for every run of the sweep; None keeps the base config's. Every
+    experiment of a sweep must give the same value, so runs stay comparable."""
 
     @field_validator("name")
     @classmethod
@@ -104,8 +121,11 @@ class ExperimentSpec(BaseModel):
         return value
 
     def settings(self) -> list[str]:
-        """The overrides as ``path=value`` strings for ``aws train --set``."""
-        return [f"{path}={hyperparameter_text(v)}" for path, v in self.overrides.items()]
+        """The overrides (and the budget) as ``path=value`` strings for ``aws train --set``."""
+        out = [f"{path}={hyperparameter_text(v)}" for path, v in self.overrides.items()]
+        if self.total_timesteps is not None:
+            out.append(f"training.total_timesteps={self.total_timesteps}")
+        return out
 
     def seed_settings(self, seed: int) -> list[str]:
         """:meth:`settings` plus the training seed."""
@@ -197,10 +217,14 @@ def check_sweep(specs: Sequence[ExperimentSpec], max_runs: int) -> None:
         raise ExperimentError(msg)
     first = specs[0]
     for spec in specs[1:]:
-        if spec.base_config != first.base_config or spec.seeds != first.seeds:
+        if (
+            spec.base_config != first.base_config
+            or spec.seeds != first.seeds
+            or spec.total_timesteps != first.total_timesteps
+        ):
             msg = (
-                f"experiment {spec.name} differs from {first.name} in base_config or seeds; "
-                "every experiment of a sweep must share both"
+                f"experiment {spec.name} differs from {first.name} in base_config, seeds or "
+                "total_timesteps; every experiment of a sweep must share all three"
             )
             raise ExperimentError(msg)
 

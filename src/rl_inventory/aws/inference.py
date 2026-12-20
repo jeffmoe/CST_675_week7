@@ -335,11 +335,23 @@ def parse_request(body: str | bytes, model: ServingModel) -> InferenceRequest:
     return request
 
 
-def input_fn(body: str | bytes, content_type: str, model: ServingModel | None = None) -> Any:
-    """Parse the request body (``application/json`` only).
+def input_fn(body: str | bytes, content_type: str) -> Any:
+    """Serving-toolkit hook: parse the request body (``application/json`` only).
 
-    The serving toolkit calls ``input_fn(body, content_type)``, so the request is checked
-    against the feature spec in :func:`predict_fn`. Pass ``model`` to check it here.
+    It takes exactly two parameters. The toolkit counts a handler's parameters and passes
+    its own ``Context`` object as an extra last argument to a handler that has one more,
+    so a third parameter here would receive that object, not the model. The request is
+    checked against the feature spec in :func:`predict_fn`.
+
+    Raises:
+        RequestError: 415 for another content type, 400 for invalid JSON (via the
+            toolkit's error class inside the container).
+    """
+    return read_request(body, content_type)
+
+
+def read_request(body: str | bytes, content_type: str, model: ServingModel | None = None) -> Any:
+    """Parse the request body (``application/json`` only); with ``model``, check it too.
 
     Raises:
         RequestError: 415 for another content type, 400 for invalid JSON (via the

@@ -8,8 +8,8 @@ UV_COMPILE := $(PYTHON) -m uv pip compile pyproject.toml --universal --python-ve
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-ci lock lint format format-check typecheck test test-slow check \
-	security clean ci-local ci-lint ci-typecheck ci-test ci-security ci-infra-lint ci-notebook \
-	hygiene
+	security citations clean ci-local ci-lint ci-typecheck ci-test ci-security ci-infra-lint \
+	ci-notebook hygiene
 
 # Base ref for `make hygiene`; CI passes the PR's base SHA instead.
 HYGIENE_BASE ?= main
@@ -34,8 +34,14 @@ lock: ## Regenerate requirements/*.txt from pyproject.toml (needs uv)
 	$(UV_COMPILE) -o requirements/runtime.txt
 	$(UV_COMPILE) --extra dev -o requirements/dev.txt
 
-lint: ## Ruff lint
+lint: ## Ruff lint and the report's citation check
 	$(PYTHON) -m ruff check .
+	$(PYTHON) scripts/check_citations.py docs/report/report.md
+
+citations: ## APA citation check on docs/report/report.md (add the source list locally)
+	$(PYTHON) scripts/check_citations.py docs/report/report.md \
+		$(if $(wildcard docs/design/assignment.md),--sources docs/design/assignment.md) \
+		$(if $(wildcard docs/report/report.docx),--docx docs/report/report.docx)
 
 format: ## Apply ruff formatting and safe fixes
 	$(PYTHON) -m ruff check --fix .
@@ -61,9 +67,10 @@ security: ci-security ## Alias for ci-security (needs network)
 
 ci-local: ci-lint ci-typecheck ci-test ci-security ci-infra-lint ci-notebook hygiene ## Every CI job, locally
 
-ci-lint: ## CI lint job: ruff, shellcheck, nbstripout --verify, actionlint
+ci-lint: ## CI lint job: ruff, citations, shellcheck, nbstripout --verify, actionlint
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
+	$(PYTHON) scripts/check_citations.py docs/report/report.md
 	@files="$$(find scripts -type f -name '*.sh' | sort)"; \
 	if [ -n "$$files" ]; then echo "shellcheck" $$files; shellcheck $$files; \
 	else echo "no shell scripts under scripts/; skipping shellcheck"; fi

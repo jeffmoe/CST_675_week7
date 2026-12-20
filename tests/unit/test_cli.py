@@ -33,6 +33,7 @@ EXPECTED = [
     "plot-training",
     "evaluate",
     "experiments",
+    "report",
     "aws",
     "deploy",
     "teardown",

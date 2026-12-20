@@ -269,7 +269,7 @@ def sweep(
         ExperimentError: If the folder or an experiment file is invalid.
         AwsError: If ``.env.aws`` is missing (not in a dry run).
     """
-    settings = load_config().experiments
+    settings = load_config().require_experiments()
     specs = select(load_sweep(args.folder, settings.max_runs), args.only)
     base = sweep_settings(specs)
     sm_settings = base.require_sagemaker()
@@ -288,7 +288,7 @@ def sweep(
     factory = session_factory or make_session
     sm = factory(job_env.profile, job_env.region).client("sagemaker")
     prefix = job_prefix(project, name)
-    record = manifest_path(base.experiments.results_dir, name)
+    record = manifest_path(base.require_experiments().results_dir, name)
 
     def start(job: SweepJob) -> None:
         if launch_job is not None:

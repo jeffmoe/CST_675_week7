@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import tarfile
 from collections.abc import Iterator
@@ -184,6 +185,10 @@ def test_fetch_extracts_model_and_outputs(sess: boto3.Session, tmp_path: Path) -
     assert (out["model"] / "model.zip").read_bytes() == b"zip"
     assert (out["output"] / "reward_history.csv").read_text(encoding="utf-8") == HISTORY
     assert (out["output"] / "figures" / "a.png").is_file()
+    saved = json.loads(out["summary"].read_text(encoding="utf-8"))
+    assert saved["name"] == JOB
+    assert saved["status"] == "Completed"
+    assert {"instance_type", "spot", "training_seconds", "billable_seconds"} <= set(saved)
 
 
 def test_fetch_needs_a_completed_job(sess: boto3.Session, tmp_path: Path) -> None:
