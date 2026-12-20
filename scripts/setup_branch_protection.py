@@ -33,7 +33,7 @@ import argparse
 import json
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - argv lists only, never a shell
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -206,7 +206,7 @@ def run_gh(args: Sequence[str], stdin: str | None = None) -> str:
     Raises:
         GhError: On a non-zero exit, with the HTTP status parsed from stderr if present.
     """
-    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+    result = subprocess.run(  # noqa: S603  # nosec B603 B607 - fixed gh argv, no shell
         ["gh", *args],  # noqa: S607 - gh is resolved from PATH on purpose
         input=stdin,
         capture_output=True,

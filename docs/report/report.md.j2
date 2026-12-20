@@ -15,17 +15,26 @@
 {% set hist = training.history %}
 {% set job = training.summary %}
 {% set dg = m.diagnostics.ppo %}
-{% set ctrl = sweep.comparison.reference %}
+{% set ctrl = sweep.comparison.reference if sweep else none %}
 {% set hold_share = ppo.holding_cost.mean / ppo.total_cost.mean %}
 {% set bb_hold_share = bb.holding_cost.mean / bb.total_cost.mean %}
 {% set shock = m.scenarios["shocks=on"] %}
 {% set h4s = m.scenarios["h4=warehouse+shocks"] %}
 {% set failing = gate.segments.values() | selectattr("verdict", "equalto", "fail") | list %}
 {% set n_seg = m.segments | length %}
+{% if sweep %}
 {% set losses = [] %}
 {% for e in sweep.comparison.experiments %}{% do losses.append(100 * (ctrl.fill_rate - e.fill_rate)) %}{% endfor %}
 {% set fill_loss = {"min": losses | min, "max": losses | max} %}
+{% endif %}
 # Implementing a Shared PPO Replenishment Policy for a Multi-Store Retailer
+{% if not job %}
+
+> **Local build.** This report was built from a local run (`report.aws_inputs: false`{% if not sweep %}, no sweep{% endif %}).
+> The SageMaker job, CloudWatch and endpoint parts{% if not sweep %} and the round 2 results{% endif %} are left out.
+> Every number comes from that run, whose config may hold out less than a year.
+> `docs/reproduce.md` lists the AWS steps.
+{% endif %}
 
 ## Introduction
 
@@ -161,12 +170,14 @@ competition (Makridakis et al., 2022). On the holdout year its mean absolute err
 {{ demand.forecast.model.mae | num(3) }} units against {{ demand.forecast.seasonal_naive.mae | num(3) }}
 for a seasonal naive forecast. Its {{ demand.forecast.interval_nominal | share(0) }} interval
 covers {{ demand.forecast.model.interval_coverage | share(1) }} of outcomes, so the interval is
-too wide. Gate A, the check that simulated demand reproduces the held-out year, passed: weekly
+{% set snap_check = demand.gate_a.checks.snap_uplift %}
+too wide. Gate A, the check that simulated demand reproduces the held-out year, {{ "passed" if demand.gate_a.passed else "failed" }}: weekly
 error {{ demand.gate_a.checks.weekly_mape.value | share(1) }} (limit
 {{ demand.gate_a.checks.weekly_mape.threshold | share(0) }}), daily distribution distance
 {{ demand.gate_a.checks.daily_ks.value | num(3) }} (limit {{ demand.gate_a.checks.daily_ks.threshold }})
-and SNAP uplift error {{ demand.gate_a.checks.snap_uplift.value | share(1) }} (limit
-{{ demand.gate_a.checks.snap_uplift.threshold | share(0) }}).
+{% if snap_check.evaluated %}and SNAP uplift error {{ snap_check.value | share(1) }} (limit
+{{ snap_check.threshold | share(0) }}).{% else %}; the SNAP uplift check was not evaluated, because no category is gated in this configuration.{% endif %}
+
 
 ### 2.2 Simulator and Domain Randomization
 
@@ -188,11 +199,16 @@ wrong (DeHoratius & Raman, 2008), was off in this run.
 
 ### 2.3 SageMaker Job
 
+{% if job %}
 The training job `{{ training.job }}` ran on one `{{ job.instance_type }}` with managed spot
 {{ "on" if job.spot else "off" }}. It trained {{ training.run_info.num_timesteps | count }}
 timesteps in {{ (job.training_seconds / 60) | num(1) }} minutes and was billed for
 {{ job.billable_seconds | count }} seconds, {{ (1 - job.billable_seconds / job.training_seconds) | share(0) }}
 less than on-demand time. Checkpoints went to S3 every
+{% else %}
+The run `{{ training.job }}` trained {{ training.run_info.num_timesteps | count }} timesteps
+locally; this build has no SageMaker job summary. Checkpoints went to disk every
+{% endif %}
 {{ cfg.training.checkpoint_freq_timesteps | count }} timesteps, each with a completion marker,
 so a reclaimed spot instance resumes from the last complete one.
 {{ "The job was not interrupted." if training.run_info.resumed_from is none else "The job resumed from a checkpoint." }}
@@ -206,13 +222,15 @@ lowest validation cost at a fill rate no lower than the best so far.
 Every finished world-episode writes a `METRIC` line and every validation run an `EVAL` line
 to the job log. The estimator's metric definitions turn them into CloudWatch series:
 `train:reward`, `train:cost`, `train:fill_rate`, `train:worst_fill_rate`,
-`train:floor_breaches` and `validation:*`. `rl-inventory aws monitor` saved
+`train:floor_breaches` and `validation:*`. {% if training.cloudwatch %}`rl-inventory aws monitor` saved
 {{ training.cloudwatch["train:reward"].n }} per-minute points of `train:reward` over
 {{ training.cloudwatch["train:reward"].minutes | num(0) }} minutes. Figure {{ fig("training/cloudwatch") }}
 sets them beside the per-episode history from the job's output; both show the same rise and
 plateau.
 
 {{ figure("training/cloudwatch", "Training reward as CloudWatch recorded it (per-minute mean, left) and per episode from the job output (right)") }}
+{% else %}CloudWatch holds metrics only for SageMaker jobs, so this local build has none.
+{% endif %}
 
 ### 2.5 Reward Over Time
 
@@ -264,8 +282,10 @@ plan's rule, applied the same way to every run.
 - **Tuning memory.** Baseline tuning ran out of memory with one worker per CPU, so it ran
   with fewer workers. The worker count was left out of the tuning cache key so the cached
   parameters stayed valid.
+{% if job %}
 - **Instance quota.** The first AWS account had a quota of 0 for `{{ job.instance_type }}`
   training, so the stack was removed there and provisioned in a second account.
+{% endif %}
 - **Old model configs.** Round 2 added `reward` and `experiments` config sections, and the
   saved config of a model trained before them would not load for evaluation or serving.
   Both sections are now optional.
@@ -424,6 +444,7 @@ for {{ names[best] }}.
 
 ### 3.5 Endpoint
 
+{% if endpoint %}
 `rl-inventory aws deploy-eval` deployed the model to one `{{ endpoint.instance_type }}`
 endpoint, sent {{ endpoint.records }} holdout records in {{ endpoint.requests }} requests of
 {{ endpoint.batch_size }}, compared every answer with the local handler, and deleted the
@@ -439,6 +460,10 @@ requests returned an error and {{ endpoint.mismatches }} answers differed. {% en
 The serving image ships PyTorch 2.6, older than Stable-Baselines3 2.9 accepts, so the endpoint
 installs a newer PyTorch at start-up; a custom image or the serverless option in `docs/aws.md`
 would avoid that delay.
+{% else %}
+The endpoint test (`rl-inventory aws deploy-eval`) runs on AWS only and is not part of this
+build.
+{% endif %}
 
 ### 3.6 Strengths and Weaknesses
 
@@ -485,6 +510,7 @@ Holding is {{ hold_share | share(0) }} of its cost, and the fill rate it buys is
 baseline's. The too-conservative case, which would call for a larger reward for bold actions,
 does not apply.
 
+{% if sweep %}
 ### 4.2 Round 2 Changes
 
 Each round 2 experiment changes one setting of the current run (Table {{ tab("round2") }}).
@@ -551,15 +577,22 @@ The winner's holdout evaluation (`{{ after.run_id }}`): Gate B
 **{{ after.gate.overall }}**, PPO saving {{ after.metrics.scenarios.base.saving_pct.ppo | percent(1) }}
 against {{ names[after.metrics.scenarios.base.best_baseline] }}.
 {% endif %}
+{% else %}
+### 4.2 Round 2
+
+No sweep is part of this build (`report.sweep_dir` is null).
+{% endif %}
 
 ### 4.4 Further Suggestions
 
 - **Three seeds at the full budget.** The sweep should be rerun as planned before any
   setting is dropped; one seed gives no estimate of the spread between seeds.
+{% if sweep %}
 - **A fill tolerance for selection.** The winner rule allows no fill-rate tolerance. Every
   experiment lost {{ fill_loss.min | num(2) }} to {{ fill_loss.max | num(2) }} percentage points
   of validation fill and was rejected outright. A small,
   pre-stated tolerance, or a cost that prices fill directly, would make the trade explicit.
+{% endif %}
 - **A forecast feature.** {{ names[best] }} sets its target from the day's forecast quantile.
   PPO sees only trailing 7- and 28-day demand. Adding the forecast mean and spread to the
   observation is the most likely fix for the fast segments.
@@ -618,19 +651,21 @@ quickly to a new one (AutoMLConf, 2023).
   has 30,490 store-item series (Makridakis et al., 2022); a national chain has thousands of stores. Each daily decision is one
   forward pass per pair, so serving scales with batch size, and a daily batch suits batch
   transform or serverless inference better than a real-time endpoint.
-- **Training time and infrastructure.** This job trained {{ training.run_info.num_timesteps | count }}
+- **Training time and infrastructure.** {% if job %}This job trained {{ training.run_info.num_timesteps | count }}
   timesteps on a 4-vCPU `{{ job.instance_type }}` in {{ (job.training_seconds / 60) | num(0) }}
-  minutes. Simulation is the bottleneck, and it grows with the number of pairs and days. A
+  minutes. {% endif %}Simulation is the bottleneck, and it grows with the number of pairs and days. A
   larger instance gives more parallel worlds per job. Past one machine, simulation workers
   would run on several instances and send their experience to one learner. Stable-Baselines3
   runs in one process, so the project fixes the estimator's `instance_count` at 1. Ray RLlib,
   one of the two toolkits the SageMaker RL guide lists ("Use Reinforcement Learning with Amazon SageMaker," n.d.-b),
   is the candidate for that change; it would replace the training loop, not the simulator.
+{% if job and sweep %}
 - **Cost.** Managed spot billed {{ job.billable_seconds | count }} of {{ job.training_seconds | count }}
   training seconds here, and the sweep's {{ sweep.jobs }} jobs billed
   {{ sweep.billable_seconds | count }} of {{ sweep.training_seconds | count }}. Spot with
   checkpoints should stay the default as runs grow; the checkpoints are what make
   interruptions cheap.
+{% endif %}
 - **Multi-echelon warehouses.** A chain also decides how much each warehouse orders from
   suppliers. That adds a second level of state (warehouse stock and pipelines) and of actions,
   and the allocation rule becomes part of a larger network. Deep RL has been tested on
@@ -681,9 +716,9 @@ a served endpoint, and a holdout evaluation with stress tests and a deployment g
 policy learned something real. It serves more demand than every baseline and handles shocks
 better than the best one when its fallback is on. But it holds too much stock and costs
 {{ (-base.saving_pct.ppo) | num(1) }}% more than the forecast newsvendor, so by the plan's own rule it
-is not deployed anywhere, and {{ names[best] }} stays. A short second round found settings
+is not deployed anywhere, and {{ names[best] }} stays.{% if sweep %} A short second round found settings
 that cut validation cost by up to {{ (sweep.comparison.experiments | map(attribute="saving_pct") | max) | num(1) }}%,
-each at a small loss of fill rate, so none qualified. The next steps are a forecast feature,
+each at a small loss of fill rate, so none qualified.{% endif %} The next steps are a forecast feature,
 a full three-seed sweep, and a selection rule that prices fill explicitly.
 
 ## References

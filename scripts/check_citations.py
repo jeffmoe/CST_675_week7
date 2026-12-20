@@ -33,7 +33,7 @@ import sys
 import zipfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from xml.etree import ElementTree as ET
+from xml.etree import ElementTree as ET  # nosec B405 - parses only the .docx the build wrote
 
 YEAR = r"(?:\d{4}[a-z]?|n\.d\.(?:-[a-z])?)"
 REFERENCES_RE = re.compile(r"^#{1,6} References\s*$")
@@ -287,8 +287,8 @@ def _hanging_styles(styles: ET.Element) -> set[str]:
 def check_docx(path: Path) -> list[str]:
     """Problems with the hanging indent of the References entries in a ``.docx``."""
     with zipfile.ZipFile(path) as z:
-        document = ET.fromstring(z.read("word/document.xml"))  # noqa: S314
-        styles = ET.fromstring(z.read("word/styles.xml"))  # noqa: S314
+        document = ET.fromstring(z.read("word/document.xml"))  # noqa: S314  # nosec B314
+        styles = ET.fromstring(z.read("word/styles.xml"))  # noqa: S314  # nosec B314
     hanging_styles = _hanging_styles(styles)
     problems: list[str] = []
     in_refs = False

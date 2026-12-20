@@ -1,0 +1,8 @@
+# pip-audit exceptions for `make ci-security`: exact lines of requirements/runtime.txt that
+# are left out of the audit. Each one is explained in docs/security.md. A line matches only
+# while the lock pins that exact version, so any change of the pin is audited again.
+#
+# Python 3.10 only: the last filelock and pillow releases that support Python 3.10. Every
+# fixed release (filelock >= 4.2.1, pillow >= 13.0.0) requires Python 3.11 or later.
+filelock==4.1.0 ; python_full_version < '3.11'
+pillow==12.3.0 ; python_full_version < '3.11'

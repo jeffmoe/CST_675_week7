@@ -653,6 +653,61 @@ console.
       they are a safety net only.
 - [ ] Look at the billing console the next day.
 
+## Final teardown checklist
+
+Run this when the project is finished, for example after the 1.0.0 release, or before an
+account is handed back. It removes everything, bucket and stack included (no
+`--keep-data`). Use the profile and region the stack was provisioned with
+(`AWS_PROFILE` and `AWS_REGION` in `.env.aws`).
+
+1. **Copy anything you want to keep.** The bucket holds the uploaded data, every job's
+   `model.tar.gz` and `output.tar.gz`, checkpoints and notebook exports. The results
+   used by the report are already in `results/` locally, after `aws fetch`.
+
+   ```bash
+   aws s3 sync "s3://<bucket>/" ./aws-archive/ --profile <p>   # optional; RL_BUCKET in .env.aws
+   ```
+
+2. **Preview, then run the full teardown.**
+
+   ```bash
+   scripts/deprovision.sh --profile <p> --region <r> --dry-run
+   scripts/deprovision.sh --profile <p> --region <r> --delete-logs
+   ```
+
+   It asks for `yes`, stops jobs, deletes endpoints, endpoint configs, models and the
+   notebook, empties and deletes the bucket, deletes the stack, and verifies. It must
+   exit 0. If it exits 1, read the lines it prints for what is left, fix the cause (often
+   a permission or a resource that was still stopping) and run it again; a second run is
+   safe.
+
+3. **Check that nothing is left.**
+
+   ```bash
+   scripts/aws_status.sh --profile <p> --region <r>
+   ```
+
+   Expect no training jobs in progress, no endpoints, endpoint configs or models, no
+   notebook instance, no `rl-inventory` stack and no bucket. A resource the tagging API
+   still lists for a few minutes after deletion shows as a warning only.
+
+4. **Check the Billing console** (AWS console > Billing and Cost Management):
+   - *Bills*, current month, service **SageMaker**: no charges accruing for training,
+     hosting (endpoints) or notebook instances after the teardown time. Charges already
+     incurred stay on the bill.
+   - *Cost Explorer*, filtered to SageMaker and S3, daily granularity: the next day's
+     cost is zero. Charges appear with a delay of up to a day, so check again the day
+     after.
+   - The same region you deprovisioned. SageMaker resources in another region are not
+     seen by the scripts.
+   - If you created the optional budget, it was part of the stack and is gone with it.
+
+5. **Optional, outside the stack:** if the stack was given `ExistingOidcProviderArn`, that
+   GitHub OIDC provider was not the stack's and stays; delete it in IAM > Identity
+   providers if nothing else uses it. A provider the stack created is gone with it. Remove
+   the repository's `train-sagemaker.yml` settings: the `AWS_TRAINING_ROLE_ARN` secret or
+   variable and the `RL_BUCKET`, `RL_EXECUTION_ROLE_ARN` and `AWS_REGION` variables.
+
 ## Tests
 
 All AWS tests run offline against moto, and CI never holds AWS credentials

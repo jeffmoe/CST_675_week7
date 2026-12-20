@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -96,6 +97,13 @@ def test_main_missing_or_empty_fails(
     assert "no non-empty" in capsys.readouterr().err
 
 
-def test_repo_changelog_has_unreleased_section() -> None:
-    text = (SCRIPT.parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert cl.extract_section(text, "Unreleased")
+def test_repo_changelog_has_a_section_for_the_package_version() -> None:
+    root = SCRIPT.parents[2]
+    text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    found = re.search(r'^version = "([^"]+)"$', pyproject, re.M)
+    assert found is not None
+    version = found[1]
+    assert "## [Unreleased]" in text
+    assert cl.extract_section(text, version)
+    assert re.search(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}$", text, re.M)

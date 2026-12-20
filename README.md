@@ -1,28 +1,78 @@
 # Applying Reinforcement Learning (RL) to Optimize Retail Inventory Management
 
+[![CI](https://github.com/jeffmoe/CST_675_week7/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jeffmoe/CST_675_week7/actions/workflows/ci.yml)
+
 Applying reinforcement learning to retail inventory replenishment. One shared PPO policy
 sets a daily days-of-cover target for every store-item pair in a multi-store chain, with
 a fixed 90% fill-rate floor and supplier smoothing rules outside the learned policy.
 Walmart's M5 sales data is the running example. The design is in
-[docs/design/plan.md](docs/design/plan.md) and the course brief in
-[docs/design/assignment.md](docs/design/assignment.md).
+[docs/design/plan.md](docs/design/plan.md). The course brief is not part of the
+repository.
 
-> **Status:** configuration, CLI, the M5 data pipeline (`rl-inventory data ...`), the
-> demand model (`rl-inventory decensor`, `demand fit`, `demand gate-a`) and the
-> inventory simulator with its allocation and smoothing rules and a shared-policy
-> `VecEnv` (`rl_inventory.env`), the baseline policies (`rl-inventory baselines ...`) and
-> PPO training (`rl-inventory train`) and the holdout evaluation with stress tests and
-> Gate B (`rl-inventory evaluate`) and the minimal AWS footprint with provisioning and
-> teardown (`scripts/provision.sh`, `scripts/deprovision.sh`) and SageMaker training
-> jobs (`rl-inventory aws train | monitor | fetch`) and a deploy, evaluate and delete
-> run on a SageMaker endpoint (`rl-inventory aws deploy-eval`) and the SageMaker
-> notebook (`notebooks/rl_inventory_sagemaker.ipynb`) exist.
+## Results (release 1.0.0)
+
+On the held-out year (2015-05-24 to 2016-05-22, 180 items at 10 stores, 10 paired
+replications), **PPO cost 21.3% more than the best baseline**, a forecast newsvendor:
+19,762.6 against 16,293.7, at a slightly higher fill rate (0.9983 against 0.9971). It
+beat base-stock, (s,S) and capped base-stock by 43% to 53%, and with its shock fallback
+it cost 30.5% less than the newsvendor when demand shocks were injected. The deployment
+gate (Gate B) failed in all 9 category and velocity segments, so by the plan's own rule
+the chain keeps the newsvendor. Full results: [docs/report/report.md](docs/report/report.md)
+and [docs/model_card.md](docs/model_card.md).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    m5["M5 data<br/>(Kaggle)"] --> prep["data prepare<br/>validate, sample"]
+    prep --> dec["decensor"] --> dem["demand fit<br/>Gate A"]
+    dem --> sim["Simulator<br/>allocation floor + smoothing"]
+    sim --> base["Baselines<br/>calibrate-k, tune"]
+    sim --> train["PPO training<br/>SageMaker spot"]
+    train --> cw["CloudWatch<br/>metrics"]
+    train --> eval["evaluate<br/>holdout, stress, Gate B"]
+    base --> eval
+    train --> ep["SageMaker endpoint<br/>deploy, test, delete"]
+    eval --> rep["report build<br/>model card"]
+    ep --> rep
+```
+
+Every learned decision passes through two fixed rules the policy cannot change: the
+allocation floor and the supplier smoothing cap (plan 2.4).
 
 > [!WARNING]
 > **AWS cost.** SageMaker training jobs, notebook instances and especially inference
 > endpoints bill while they exist, whether or not they are used. After any AWS run,
-> tear everything down with [`scripts/deprovision.sh`](scripts/deprovision.sh) and check
-> what is left with `scripts/aws_status.sh`. See [docs/aws.md](docs/aws.md).
+> check what is left and remove it:
+>
+> ```bash
+> scripts/aws_status.sh --profile <p> --region <r>
+> scripts/deprovision.sh --profile <p> --region <r>              # everything
+> scripts/deprovision.sh --profile <p> --region <r> --keep-data  # compute only
+> ```
+>
+> See [docs/aws.md](docs/aws.md) and its
+> [final teardown checklist](docs/aws.md#final-teardown-checklist).
+
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [docs/design/plan.md](docs/design/plan.md) | The design: MDP, algorithm choice, gates, ethics |
+| [docs/design/decisions.md](docs/design/decisions.md) | Architecture decision records (ADR-001 onward) |
+| [docs/data.md](docs/data.md) | Data card: M5 source, terms, columns, processing |
+| [docs/demand.md](docs/demand.md) | De-censoring, the demand model and Gate A |
+| [docs/training.md](docs/training.md) | PPO training, hyperparameters and metrics |
+| [docs/evaluation.md](docs/evaluation.md) | Holdout evaluation, stress tests, Gate B, H1 to H5 |
+| [docs/aws.md](docs/aws.md) | AWS stack, SageMaker training, endpoint, notebook, teardown |
+| [docs/experiments/round-2-diagnosis.md](docs/experiments/round-2-diagnosis.md) | Tuning round 2: diagnosis and results |
+| [docs/report/report.md](docs/report/report.md) | The implementation report ([how it is built](docs/report/README.md)) |
+| [docs/model_card.md](docs/model_card.md) | Intended use, metrics, fairness, limitations |
+| [docs/runbook.md](docs/runbook.md) | Shadow-mode operation, kill switch, alerts, retraining |
+| [docs/reproduce.md](docs/reproduce.md) | Reproducing the results, locally and on SageMaker |
+| [docs/security.md](docs/security.md) | Scans, findings and accepted risks |
+| [docs/ci-cd.md](docs/ci-cd.md) | CI jobs, branch protection, releases |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md) | How to contribute; what changed |
 
 ## Quickstart
 
@@ -34,6 +84,8 @@ source .venv/bin/activate          # Windows (Git Bash): source .venv/Scripts/ac
 make install                       # pinned deps + editable package + git hooks
 make check                         # lint, format check, mypy, tests with coverage gate
 rl-inventory --help
+make reproduce-local --dry-run     # the 12 local pipeline steps (docs/reproduce.md)
+make reproduce-local               # run them on the smoke config, about 4 minutes
 ```
 
 On Windows, make is not installed by default: `winget install ezwinports.make` provides
@@ -53,11 +105,14 @@ rl-inventory train --config configs/smoke.yaml --set env.floor=0.95 --set costs.
 | `make typecheck` | `mypy --strict` on `src/` and `scripts/` |
 | `make test` | Fast tests, coverage must be at least 85% |
 | `make test-slow` | Tests marked `slow` |
-| `make check` | lint + format-check + typecheck + test |
+| `make check` | lint (with citation, doc-link and tracked-file checks) + format-check + typecheck + test |
+| `make reproduce-local` | Download to report build on the smoke config, into `results/reproduce/` (`-n` lists the steps) |
 | `make ci-local` | Every CI job's commands, locally (needs network for pip-audit) |
 | `make hygiene` | Scan this branch's commits for AI attribution (`HYGIENE_BASE=main`) |
 | `make lock` | Regenerate the lock files |
 | `make security` | bandit and pip-audit (needs network; not part of `check`) |
+| `make ci-secrets` | gitleaks over the whole git history (needs `gitleaks`) |
+| `make sbom` | CycloneDX SBOM of the runtime lock |
 | `make clean` | Remove caches, build output and `reports/` |
 
 ## Data
@@ -283,8 +338,10 @@ Tests marked `aws` need real credentials and are skipped unless `RUN_AWS_TESTS=1
 | `rl_inventory.policies` | Policy interface, baselines, tuning, K calibration | 2.7, 3.4, 4.5 |
 | `rl_inventory.training` | Shared PPO policy, checkpoints, metrics, plots | 3.2, 3.3, 4.2 |
 | `rl_inventory.evaluation` | Holdout runs, metrics, stress tests, shock fallback, Gate B, hypotheses, figures | 4.3 to 4.5, 7 |
-| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring; serving handlers and deploy-eval |
-| `rl_inventory.notebook` | The SageMaker notebook's run context, sections and HTML export | assignment Steps 1 to 4 | assignment Steps 1 to 3 |
+| `rl_inventory.aws` | Stack provisioning, status, teardown; training jobs and monitoring; serving handlers and deploy-eval | assignment Steps 1 to 3 |
+| `rl_inventory.notebook` | The SageMaker notebook's run context, sections and HTML export | assignment Steps 1 to 4 |
+| `rl_inventory.experiments` | Experiment files, `aws sweep`, `experiments compare` | 4.2, 4.3 |
+| `rl_inventory.report` | `report build`: the implementation report from the result files | assignment Step 4 |
 
 Other folders: `configs/` (YAML), `scripts/` (bash scripts and git hooks), `infra/`
 (CloudFormation), `notebooks/` (outputs stripped on commit), `tests/{unit,integration,fixtures}`,

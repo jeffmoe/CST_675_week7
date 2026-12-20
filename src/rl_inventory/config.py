@@ -776,6 +776,11 @@ class ReportConfig(_Frozen):
     sources: Path | None = Field(
         default=None, description="Allowed reference list for scripts/check_citations.py."
     )
+    aws_inputs: bool = Field(
+        default=True,
+        description="Read the SageMaker job summary, CloudWatch metrics and endpoint test; "
+        "false for a local run (make reproduce-local), whose report leaves those parts out.",
+    )
 
 
 class Config(_Frozen):

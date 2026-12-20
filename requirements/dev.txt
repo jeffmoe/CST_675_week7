@@ -16,6 +16,8 @@ anyio==4.16.0
     #   starlette
 appnope==1.0.0 ; sys_platform == 'darwin'
     # via ipykernel
+arrow==1.4.0
+    # via isoduration
 ast-serialize==0.13.1
     # via mypy
 asttokens==3.0.2
@@ -75,6 +77,8 @@ cfn-lint==1.64.0 ; python_full_version >= '3.11'
     # via
     #   rl-inventory (pyproject.toml)
     #   moto
+chardet==7.7.0
+    # via cyclonedx-bom
 charset-normalizer==3.5.3
     # via
     #   kaggle
@@ -113,8 +117,12 @@ cryptography==51.0.1
     #   secretstorage
 cycler==0.12.1
     # via matplotlib
+cyclonedx-bom==9.0.2
+    # via rl-inventory (pyproject.toml)
 cyclonedx-python-lib==11.14.0
-    # via pip-audit
+    # via
+    #   cyclonedx-bom
+    #   pip-audit
 debugpy==1.8.22
     # via ipykernel
 decorator==5.3.2 ; python_full_version < '3.11'
@@ -165,6 +173,8 @@ fonttools==4.65.0 ; python_full_version < '3.11'
     # via matplotlib
 fonttools==4.69.1 ; python_full_version >= '3.11'
     # via matplotlib
+fqdn==1.6.0
+    # via jsonschema
 fsspec==2026.9.0
     # via torch
 google-pasta==0.2.0
@@ -197,6 +207,7 @@ identify==2.6.20
 idna==3.22
     # via
     #   anyio
+    #   jsonschema
     #   kaggle
     #   requests
 importlib-metadata==6.11.0
@@ -217,6 +228,8 @@ ipython==9.19.1 ; python_full_version >= '3.11'
     # via ipykernel
 ipython-pygments-lexers==1.2.0 ; python_full_version >= '3.11'
     # via ipython
+isoduration==20.11.0
+    # via jsonschema
 jaraco-classes==3.4.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via keyring
 jaraco-context==6.1.2 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
@@ -248,9 +261,12 @@ jsonpatch==1.46 ; python_full_version < '3.11'
 jsonpatch==1.49 ; python_full_version >= '3.11'
     # via cfn-lint
 jsonpointer==3.12
-    # via jsonpatch
+    # via
+    #   jsonpatch
+    #   jsonschema
 jsonschema==4.26.0
     # via
+    #   cyclonedx-python-lib
     #   nbformat
     #   openapi-schema-validator
     #   openapi-spec-validator
@@ -284,6 +300,8 @@ keyring==25.7.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
     # via twine
 kiwisolver==1.5.1
     # via matplotlib
+lark==1.3.1
+    # via rfc3987-syntax
 lazy-object-proxy==1.12.0 ; python_full_version < '3.11'
     # via openapi-spec-validator
 lazy-object-proxy==1.13.1 ; python_full_version >= '3.11'
@@ -296,6 +314,7 @@ lightgbm==4.7.0
     # via rl-inventory (pyproject.toml)
 lxml==6.2.1
     # via
+    #   cyclonedx-python-lib
     #   python-docx
     #   python-pptx
 markdown==3.10.3 ; python_full_version < '3.11'
@@ -443,11 +462,14 @@ openapi-spec-validator==0.9.0
 opentelemetry-api==1.46.2
     # via fastapi
 packageurl-python==0.17.6
-    # via cyclonedx-python-lib
+    # via
+    #   cyclonedx-bom
+    #   cyclonedx-python-lib
 packaging==24.2
     # via
     #   rl-inventory (pyproject.toml)
     #   build
+    #   cyclonedx-bom
     #   ipykernel
     #   jupytext
     #   kaggle
@@ -498,7 +520,9 @@ pip-api==0.0.35
 pip-audit==2.10.1
     # via rl-inventory (pyproject.toml)
 pip-requirements-parser==32.0.1
-    # via pip-audit
+    # via
+    #   cyclonedx-bom
+    #   pip-audit
 platformdirs==4.12.4 ; python_full_version < '3.11'
     # via
     #   jupyter-core
@@ -596,6 +620,7 @@ pytest-cov==7.1.0
     # via rl-inventory (pyproject.toml)
 python-dateutil==2.9.0.post0
     # via
+    #   arrow
     #   botocore
     #   graphene
     #   jupyter-client
@@ -643,6 +668,7 @@ readme-renderer==46.0
     # via twine
 referencing==0.37.0
     # via
+    #   cyclonedx-python-lib
     #   jsonschema
     #   jsonschema-path
     #   jsonschema-specifications
@@ -668,9 +694,15 @@ requests-toolbelt==1.0.0
 responses==0.26.3
     # via moto
 rfc3339-validator==0.1.4
-    # via openapi-schema-validator
+    # via
+    #   jsonschema
+    #   openapi-schema-validator
 rfc3986==2.0.0
     # via twine
+rfc3986-validator==0.1.1
+    # via jsonschema
+rfc3987-syntax==1.1.0
+    # via jsonschema
 rich==14.3.4
     # via
     #   bandit
@@ -760,6 +792,7 @@ tomli==2.5.0
     # via
     #   build
     #   coverage
+    #   cyclonedx-bom
     #   mypy
     #   pip-audit
     #   pytest
@@ -849,8 +882,12 @@ typing-inspection==0.4.5
     #   fastapi
     #   pydantic
     #   pydantic-settings
-tzdata==2026.6 ; python_full_version < '3.11' or sys_platform == 'emscripten' or sys_platform == 'win32'
-    # via pandas
+tzdata==2026.6
+    # via
+    #   arrow
+    #   pandas
+uri-template==1.3.0
+    # via jsonschema
 urllib3==2.8.1
     # via
     #   botocore
@@ -871,6 +908,8 @@ virtualenv==21.14.5
     # via pre-commit
 wcwidth==0.9.6
     # via prompt-toolkit
+webcolors==25.10.0
+    # via jsonschema
 webencodings==0.6.1
     # via
     #   bleach

@@ -11,6 +11,13 @@ data:
   sample:
     mode: smoke
 
+demand:
+  gate_a:
+    # Not gated here: the SNAP-day uplift of a 28-day holdout with a handful of items is
+    # noise (FOODS measured -2.9% on smoke data, +7.9% over the sample's holdout year).
+    # The weekly MAPE and KS checks still apply; configs/base.yaml gates FOODS.
+    snap_categories: []
+
 sagemaker:                      # the smoke job trains for seconds; cap it tightly
   max_run_seconds: 1800
   max_wait_seconds: 3600

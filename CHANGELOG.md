@@ -7,8 +7,61 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-19
+
+First release. One shared PPO policy sets a daily days-of-cover target for every
+store-item pair, inside a fixed 90% fill-rate floor and a ±25% supplier smoothing cap,
+trained and served on AWS SageMaker and compared with four classical baselines on the M5
+holdout year. On that year PPO cost 21.3% more than the forecast newsvendor at a slightly
+higher fill rate, and Gate B failed in all 9 segments, so the chain keeps the newsvendor
+(`docs/model_card.md`).
+
+Merged features:
+
+- Repository scaffold, CI (lint, typecheck, tests, security, infra-lint, commit
+  hygiene, `ci-pass` gate) and CD (#1).
+- M5 data pipeline: download, prepare, validate, stratified sample (#20, #32).
+- De-censoring, the LightGBM demand model and Gate A (#21).
+- Inventory simulator with domain randomisation and shocks (#23); the allocation floor,
+  supplier smoothing and the shared-policy `VecEnv` (#24).
+- Four tuned baselines and K calibration (#25).
+- PPO training with checkpoints and CloudWatch metrics (#26).
+- Holdout evaluation, stress tests, shock fallback, Gate B and H1 to H5 (#27).
+- Minimal AWS stack with provisioning, status and teardown (#28).
+- SageMaker training jobs (#29), the deploy, test and delete endpoint run (#30) and the
+  SageMaker notebook (#31).
+- Tuning round 2: reward refinements, sweeps and run comparison (#33).
+- The template-driven implementation report and the citation checker (#34).
+- Release readiness: security scans, SBOM, local reproduction, model card and runbook
+  (this release).
+
 ### Added
 
+- Release readiness (`chore/release-readiness`):
+  - Secret scanning with gitleaks: a pre-commit hook for staged changes and a `secrets`
+    CI job (`make ci-secrets`) over every commit on every ref, with a pinned,
+    checksummed release.
+  - `scripts/ci/check_tracked_files.py`: fails when git tracks `data/`, `results/`,
+    model binaries, `.env*` (such as `.env.aws`), `kaggle.json`, Kaggle's
+    `access_token` or key files. Run by `make lint` and the CI lint job.
+  - `scripts/ci/check_doc_links.py`: every relative link in `README.md`,
+    `CONTRIBUTING.md`, `CHANGELOG.md` and `docs/` points to a tracked file or folder,
+    and every `#anchor` to a heading. Run by `make lint` and the CI lint job.
+  - CycloneDX SBOM of `requirements/runtime.txt` (`make sbom`), attached to every
+    GitHub Release by `cd.yml`; `cyclonedx-bom` dev dependency.
+  - `make reproduce-local` (`scripts/reproduce.py`): download, prepare, validate,
+    sample, decensor, demand fit, Gate A, calibrate-k, tune, train, evaluate and report
+    build on the smoke config, into `results/reproduce/`, stopping at the first failure;
+    `make reproduce-local --dry-run` lists the steps.
+  - `report.aws_inputs` (default true): false builds the report without the SageMaker
+    job summary, CloudWatch metrics and endpoint test, and the template states which
+    parts are left out. The template also follows the sweep being absent and the Gate A
+    result.
+  - `docs/reproduce.md`, `docs/model_card.md`, `docs/runbook.md`, `docs/security.md`,
+    and a final teardown checklist in `docs/aws.md`. The README has a CI badge, an
+    architecture diagram, the results headline and an index of every document.
+  - `requirements/audit-exceptions.txt`: the two Python 3.10 pins with no installable
+    fix, left out of pip-audit (`docs/security.md`).
 - Implementation report (`docs/evaluation-report`):
   - `rl-inventory report build --config configs/report.yaml [--docx]`
     (`rl_inventory.report`): renders `docs/report/report.md.j2` from the evaluation,
@@ -205,6 +258,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- The CI `security` job failed on `main` since the report was merged. bandit B701: the
+  report's Jinja2 environment now uses `select_autoescape` (escaping on for HTML and
+  XML, off for the Markdown template). pip-audit on Python 3.10: the filelock and
+  pillow pins have no fix that installs on 3.10; they are accepted and documented.
+- The README linked the course brief, which is not in the repository.
 - The endpoint's `input_fn` takes exactly `(body, content_type)`. With an optional third
   parameter the inference toolkit passed its `Context` there and every request returned
   500. Parsing with an explicit model moved to `read_request`.
@@ -221,6 +279,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- Version 1.0.0.
+- `make lint` also runs the doc-link and tracked-file checks; `make ci-security` runs
+  bandit on `scripts/` too; `make ci-local` includes `ci-secrets`.
+- `configs/smoke.yaml` does not gate the SNAP uplift in Gate A: over its 28-day holdout
+  the uplift is noise. `configs/base.yaml` still gates FOODS.
 - The `reward` and `experiments` config sections are optional (`require_experiments()`
   for the sweep commands); without `reward` the shaping terms are zero. An experiment
   file may have empty `overrides` (a control run) and its own `total_timesteps`, shared
@@ -274,3 +337,6 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `scripts/`.
 - The build backend is pinned to `hatchling<1.32`, so `twine check` can validate the
   metadata while sagemaker v2 caps `packaging<25`.
+
+[Unreleased]: https://github.com/jeffmoe/CST_675_week7/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jeffmoe/CST_675_week7/releases/tag/v1.0.0

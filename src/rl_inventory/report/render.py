@@ -197,8 +197,11 @@ def render(template: Path, context: Mapping[str, Any], figures: Mapping[str, Pat
     if not template.is_file():
         msg = f"report template not found: {template}"
         raise ReportError(msg)
-    env = jinja2.Environment(  # noqa: S701 - Markdown output, not HTML
+    env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(str(template.parent)),
+        # Escaping is on for HTML and XML templates only. The report is Markdown, where
+        # HTML escaping would corrupt "&", "<" and quotes in the text and the tables.
+        autoescape=jinja2.select_autoescape(("html", "htm", "xml"), default=False),
         undefined=jinja2.StrictUndefined,
         finalize=_finalize,
         keep_trailing_newline=True,
