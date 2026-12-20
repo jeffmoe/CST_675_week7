@@ -99,7 +99,9 @@ importlib-metadata==6.11.0
     #   sagemaker
     #   sagemaker-core
 jinja2==3.1.6
-    # via torch
+    # via
+    #   rl-inventory (pyproject.toml)
+    #   torch
 jmespath==1.1.0
     # via
     #   boto3

@@ -222,3 +222,39 @@ training window. The reference's best validation model costs 19,294.6 at a fill 
 at least 0.99805. Only the winner is then evaluated on the holdout year with `--stress`,
 and the before-vs-after table is added with `--before-eval` and `--after-eval`. If no
 experiment qualifies, the current best stays.
+
+## Short sweep: results
+
+The full sweep above was not run. To keep spot runtime near 15 minutes, a reduced sweep
+ran instead: `configs/experiments/round2-short/`, the same five experiments at **6M
+timesteps and one seed** (20261209), plus a `control` run of `configs/ppo.yaml` at the
+same budget. The 20M-step reference is not comparable at 6M, so the control is the
+reference:
+
+```bash
+rl-inventory aws sweep --dir configs/experiments/round2-short
+rl-inventory experiments compare --dir configs/experiments/round2-short \
+    --reference-job rl-inventory-round2-short-control-s1-20261220-002530 --fetch
+```
+
+Validation slice of the training window, best validation model of each run:
+
+| Experiment | Cost | Fill rate | Floor breaches | Saving vs control | Train / billed (s) |
+| --- | --- | --- | --- | --- | --- |
+| control | 20,570.2 | 0.9981 | 18 | - | 581 / 222 |
+| ent-coef-0001 | 20,076.9 | 0.9975 | 32 | +2.4% | 596 / 227 |
+| excess-cover | 19,472.2 | 0.9955 | 86 | +5.3% | 566 / 214 |
+| gamma-095 | 20,676.9 | 0.9972 | 25 | -0.5% | 586 / 217 |
+| lr-1e-3 | 22,523.3 | 0.9973 | 30 | -9.5% | 621 / 230 |
+| lr-constant | 20,030.1 | 0.9974 | 13 | +2.6% | 574 / 219 |
+
+- **No winner.** Three experiments cost less than the control, but every one has a
+  lower fill rate than the control's 0.9981, so none qualifies under ADR-045. The
+  20M-step job `rl-inventory-ppo-20261219-224211` stays the current best, and no
+  holdout evaluation of a sweep run was made.
+- **Excess-cover shaping** gave the largest saving and the most floor breaches (86
+  against 18): it bought cost with service, as the diagnosis warned it might.
+- **The faster learning rate** was 9.5% more expensive; the constant rate and the lower
+  entropy coefficient were within about 2.5% of the control.
+- **One seed at 6M steps** cannot separate differences of a few percent from seed noise.
+  The six jobs trained 3,524 s and billed 1,329 s on `ml.c5.xlarge` spot.

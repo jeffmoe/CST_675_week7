@@ -464,3 +464,23 @@ def test_missing_sagemaker_section(base_data: dict[str, Any]) -> None:
     data = {k: v for k, v in base_data.items() if k != "sagemaker"}
     with pytest.raises(ConfigError, match="sagemaker"):
         Config.model_validate(data).require_sagemaker()
+
+
+def test_a_model_config_saved_before_reward_and_experiments_still_loads(
+    base_data: dict[str, Any],
+) -> None:
+    del base_data["reward"]
+    del base_data["experiments"]
+    cfg = Config.model_validate(base_data)
+    assert cfg.reward is None
+    assert cfg.experiments is None
+    with pytest.raises(ConfigError, match="experiments"):
+        cfg.require_experiments()
+
+
+def test_base_config_has_reward_and_experiments(base_config_path: Path) -> None:
+    cfg = load_config(base_path=base_config_path)
+    assert cfg.reward is not None
+    assert cfg.reward.floor_breach_penalty == 0.0
+    assert cfg.reward.excess_cover_penalty == 0.0
+    assert cfg.require_experiments().max_runs == 6

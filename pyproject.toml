@@ -36,6 +36,7 @@ dependencies = [
     "torch>=2.3",
     "lightgbm>=4.3",
     "matplotlib>=3.8",
+    "jinja2>=3.1",  # rl-inventory report build (rl_inventory.report)
     "boto3>=1.34",
     # v3 of the SDK removed sagemaker.pytorch.PyTorch and Estimator.deploy(); see README.
     "sagemaker>=2.257,<3",
@@ -59,6 +60,7 @@ dev = [
     "nbstripout>=0.7",
     "nbmake>=1.5",
     "python-pptx>=1.0",
+    "python-docx>=1.1",  # report.docx when pandoc is not installed (rl_inventory.report.docx)
     "kaggle>=1.6",
     "uv>=0.4",  # lock-file tool used by `make lock`
     "build>=1.2",
@@ -136,9 +138,10 @@ warn_unreachable = true
 # for Parallel and delayed in rl_inventory.policies.tuning; cfnlint only for
 # cfnlint.api.lint_file in rl_inventory.aws.provision. nbconvert is optional (installed on
 # SageMaker notebook instances) and used only for HTMLExporter in rl_inventory.notebook.export.
+# tensorboard only for EventAccumulator in rl_inventory.report.inputs.
 module = [
     "kaggle", "kaggle.*", "scipy", "scipy.*", "joblib", "joblib.*", "cfnlint", "cfnlint.*",
-    "nbconvert", "nbconvert.*",
+    "nbconvert", "nbconvert.*", "tensorboard", "tensorboard.*",
 ]
 ignore_missing_imports = true
 

@@ -152,3 +152,10 @@ def test_single_env_shaping_keeps_raw_cost_in_info() -> None:
         assert float(r_shaped) <= float(r_plain) + 1e-9
         lower += float(r_shaped) < float(r_plain)
     assert lower > 0
+
+
+def test_no_reward_section_means_no_shaping() -> None:
+    extra = shaping_cost(
+        None, floor=0.9, demand=[10], sales=[0], on_hand=[99], mu=[1.0], unit_price=[2.0]
+    )
+    assert extra == pytest.approx([0.0])

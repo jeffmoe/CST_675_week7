@@ -70,7 +70,6 @@ def test_a_reward_refinement_resolves(tmp_path: Path) -> None:
         ({"name": "-lr"}, "lowercase"),
         ({"seeds": [1, 1]}, "distinct"),
         ({"seeds": []}, "seeds"),
-        ({"overrides": {}}, "overrides"),
         ({"description": ""}, "description"),
         ({"overrides": {"training.seed": 3}}, "holds fixed"),
         ({"overrides": {"seed": 3}}, "holds fixed"),
@@ -167,3 +166,18 @@ def test_the_round2_experiment_files_are_valid() -> None:
         assert spec.seeds[0] == load_config(PPO).seed
         assert len(spec.description.split()) >= 10
         resolved_config(spec, spec.seeds[-1])
+
+
+def test_a_control_run_and_a_shared_budget(tmp_path: Path) -> None:
+    control = load_experiment(
+        write(tmp_path / "short", "control", overrides={}, total_timesteps=6_000_000)
+    )
+    assert control.settings() == ["training.total_timesteps=6000000"]
+    assert resolved_config(control).require_training().total_timesteps == 6_000_000
+    other = parse_experiment(spec_data(name="lr", total_timesteps=6_000_000))
+    check_sweep([control, other], 6)
+    longer = parse_experiment(spec_data(name="long"))
+    with pytest.raises(ExperimentError, match="total_timesteps"):
+        check_sweep([control, longer], 6)
+    with pytest.raises(ExperimentError, match="total_timesteps"):
+        parse_experiment(spec_data(total_timesteps=0))

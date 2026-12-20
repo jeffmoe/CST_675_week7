@@ -1,0 +1,747 @@
+{#- Implementation report. Rendered by `rl-inventory report build --config configs/report.yaml`.
+    Every number comes from the context (rl_inventory.report.inputs); a missing one stops the
+    build. Edit this file, never report.md. -#}
+{% set base = m.scenarios.base %}
+{% set P = base.policies %}
+{% set ppo = P.ppo %}
+{% set guarded = P.ppo_guarded %}
+{% set best = base.best_baseline %}
+{% set bb = P[best] %}
+{% set diff = base.paired.ppo %}
+{% set names = {"base_stock": "Base-stock", "ss": "(s,S)", "capped_base_stock": "Capped base-stock", "newsvendor": "Newsvendor", "ppo": "PPO", "ppo_guarded": "PPO + fallback", "hybrid": "Hybrid"} %}
+{% set cfg = training.config %}
+{% set ppocfg = cfg.training.ppo %}
+{% set tb = training.tensorboard %}
+{% set hist = training.history %}
+{% set job = training.summary %}
+{% set dg = m.diagnostics.ppo %}
+{% set ctrl = sweep.comparison.reference %}
+{% set hold_share = ppo.holding_cost.mean / ppo.total_cost.mean %}
+{% set bb_hold_share = bb.holding_cost.mean / bb.total_cost.mean %}
+{% set shock = m.scenarios["shocks=on"] %}
+{% set h4s = m.scenarios["h4=warehouse+shocks"] %}
+{% set failing = gate.segments.values() | selectattr("verdict", "equalto", "fail") | list %}
+{% set n_seg = m.segments | length %}
+{% set losses = [] %}
+{% for e in sweep.comparison.experiments %}{% do losses.append(100 * (ctrl.fill_rate - e.fill_rate)) %}{% endfor %}
+{% set fill_loss = {"min": losses | min, "max": losses | max} %}
+# Implementing a Shared PPO Replenishment Policy for a Multi-Store Retailer
+
+## Introduction
+
+A multi-store retailer loses money in two opposite ways: an empty shelf loses the sale, and
+surplus stock ties up cash and space. This project built the reinforcement learning (RL)
+system planned in `docs/design/plan.md`. One shared Proximal Policy Optimization (PPO) policy
+picks a daily days-of-cover target for every store-item pair. Unmet demand is a lost sale.
+A fixed allocation rule gives each store a {{ cfg.env.floor | share(0) }} fill-rate floor,
+and a supplier smoothing cap limits order swings to ±{{ cfg.env.smoothing.cap | share(0) }}
+over {{ cfg.env.smoothing.window_days }} days. The running example is the M5 Walmart data:
+{{ sample.n_items | count }} items at {{ sample.n_stores }} stores, which gives
+{{ sample.n_series | count }} store-item series. The policy was trained on AWS SageMaker,
+served from a SageMaker endpoint, and compared with four classical reorder policies on a
+held-out year ({{ m.holdout.start }} to {{ m.holdout.end }}).
+{% if base.saving_pct.ppo < 0 %}
+It did not beat the best of them: PPO cost {{ (-base.saving_pct.ppo) | num(1) }}% more than the
+{{ names[best] }} baseline,
+{% else %}
+PPO cost {{ base.saving_pct.ppo | num(1) }}% less than the {{ names[best] }} baseline,
+{% endif %}
+and the plan's deployment gate (Gate B) failed in {{ failing | length }} of {{ n_seg }}
+segments. This report sets out how the system was built and trained, what the evaluation
+found, what a second tuning round changed, and how the design would carry over to other
+settings.
+
+## 1 Model Development
+
+### 1.1 SageMaker Setup
+
+The brief suggests SageMaker's built-in RL support. The SageMaker RL guide lists the Coach
+and Ray RLlib toolkits ("Use Reinforcement Learning with Amazon SageMaker," n.d.-b), but the
+newest RL container images pin Ray 1.6.0 with PyTorch 1.8.1, and their repository has taken
+no changes since April 2024 (ADR-041 in `docs/design/decisions.md`). Those images cannot run
+Stable-Baselines3 2.x or gymnasium 1.x. Training therefore uses the SageMaker PyTorch
+estimator in script mode on the AWS-managed image
+`{{ cfg.sagemaker.image_repository }}:{{ cfg.sagemaker.image_tag }}`, with Stable-Baselines3
+installed from a pinned `requirements.txt`. The brief's `rl_estimator.fit({"training": ...})`
+and `deploy(initial_instance_count=1, instance_type="ml.m5.large")` calls are used as written.
+
+The AWS footprint is one S3 bucket and one execution role (a budget alarm is optional and
+was not set up for these runs), created by
+`scripts/provision.sh` and removed by `scripts/deprovision.sh` (`docs/aws.md`). The SageMaker
+notebook `notebooks/rl_inventory_sagemaker.ipynb` runs every step from a notebook instance
+and can run without AWS (`DRY_RUN=1`).
+
+### 1.2 Environment
+
+Deep RL uses a neural network to map what the agent observes to an action, which lets one
+model handle a large state space (Varughese, 2026). The environment is the plan's Markov
+decision process. Each simulated day has five steps: orders arrive, the policy picks an
+order for each pair, the allocation rule splits scarce warehouse stock, demand happens, and
+costs are charged.
+
+**State.** Each pair's observation holds on-hand stock, {{ cfg.env.transit_slots }} in-transit
+slots, the mean and spread of de-censored demand over the last
+{{ cfg.env.observation.demand_windows | join(" and ") }} days, calendar and event features,
+the SNAP flag of the store's state, the price change against its 4-week average, store,
+category and department identifiers, supplier lead-time statistics and yesterday's
+warehouse fill ratio. Quantities are divided by μ, the pair's mean de-censored daily demand,
+so slow and fast sellers share one network.
+
+**Action.** The policy picks a days-of-cover target k from {0, 1, ..., {{ cfg.env.max_days_of_cover }}},
+22 choices that are the same for every item. The order is
+
+$$
+q_{s,i,t} = \max\left(0,\ \operatorname{round}\left(k \cdot \hat{\mu}_{s,i,t} - IP_{s,i,t}\right)\right)
+$$
+
+where IP is stock on hand plus stock in transit.
+
+**Reward.** The daily reward is the negative of holding, lost-sales and ordering costs:
+
+$$
+r_t = -\sum_{s,i}\left[h_i\, I_{s,i,t+1} + (m_i + g_i)\, U_{s,i,t} + K \cdot \mathbf{1}\{q_{s,i,t} > 0\}\right]
+$$
+
+with holding rate h = {{ cfg.costs.holding_rate | share(0) }} of unit cost per year (Azzi et al., 2014), margin
+m = {{ cfg.costs.gross_margin | share(0) }} of price (Walmart Inc., 2026), goodwill g = β·m with β =
+{{ cfg.costs.goodwill_beta }}, and a fixed cost K per order. For learning, each pair's cost is
+divided by μ times its price, so a fast seller does not dominate the gradient (ADR-008).
+Evaluation always uses the raw cost.
+
+### 1.3 Algorithm
+
+PPO limits how far each update moves the policy with a clipped objective (Schulman et al.,
+2017). It works with the discrete 22-way action and gathers experience from many simulated
+pairs at once. DQN (Mnih et al., 2015) is implemented as the backup (`training.algo=dqn`) and
+was not needed. One actor-critic network serves every pair: a slot is one store-item pair,
+and {{ cfg.training.world.n_worlds }} simulated copies of the chain ("worlds") of
+{{ cfg.training.world.items_per_world }} items at {{ sample.n_stores }} stores give
+{{ training.run_info.num_envs | count }} slots per step. The allocation floor and the
+smoothing cap are fixed rules outside the network, so training cannot trade them away.
+Lost sales with a lead time has no tractable optimal policy, and the base-stock rule is
+known to do badly there (Zipkin, 2008). Deep RL has matched strong heuristics on this
+problem (Gijsbrechts et al., 2022), which is the reason to try it at all.
+
+### 1.4 Hyperparameters
+
+Table {{ tab("hyper") }} maps the brief's example values to the ones used.
+
+{{ table("hyper", "The brief's example hyperparameters and the values used") }}
+
+| Brief | Used | Why |
+| --- | --- | --- |
+| `learning_rate: 0.01` | {{ ppocfg.learning_rate }}, {{ ppocfg.learning_rate_schedule }} decay | 0.01 is unstable for PPO with Adam: the clip limits how far the policy moves, not the size of each gradient step |
+| `gamma: 0.95` | {{ cfg.rl.gamma }} | An order keeps costing holding for weeks; {{ cfg.rl.gamma }} gives an effective horizon of about 100 days |
+| `epsilon: 1.0` | No PPO setting; entropy bonus {{ ppocfg.ent_coef }} | PPO explores by sampling its stochastic policy; epsilon-greedy belongs to DQN, where it starts at {{ cfg.training.dqn.exploration_initial_eps }} |
+| Training steps | {{ cfg.training.total_timesteps | count }} store-item-days | Long enough for about {{ (cfg.training.total_timesteps / (training.run_info.num_envs * ppocfg.n_steps)) | num(0) }} PPO updates |
+
+The other settings: {{ ppocfg.n_steps }} steps per slot per rollout, minibatch
+{{ ppocfg.batch_size | count }}, {{ ppocfg.n_epochs }} epochs, clip range {{ ppocfg.clip_range }},
+GAE λ {{ ppocfg.gae_lambda }}, `target_kl` {{ ppocfg.target_kl }}, and separate
+{{ ppocfg.net_arch_pi | join("x") }} actor and critic networks.
+
+## 2 Training
+
+### 2.1 Data and De-censoring
+
+The M5 data was prepared into {{ prepare.total_rows | count }} store-item-day rows, with days
+before an item went on sale dropped. A stratified sample of
+{{ sample.items_per_stratum }} items in each of the {{ sample.strata | length }} category and
+velocity strata was drawn from items on sale for at least {{ sample.min_on_sale_days | count }}
+days. Sales understate demand on stockout days (Conrad, 1976; Nahmias, 1994). De-censoring
+flagged {{ demand.decensor.totals.share_flagged | share(1) }} of series-days as likely
+stockouts (runs of zeros with a probability below {{ demand.decensor.p_threshold }}) and
+added {{ demand.decensor.totals.units_added_share_of_sales | share(1) }} to recorded sales.
+That share is large, and part of it is likely over-correction of intermittent sellers:
+{{ demand.decensor.totals.intermittent_series | count }} of {{ demand.decensor.series | count }}
+series have intermittent days.
+
+A LightGBM model gives the probabilistic demand forecast; tree models did well in the M5
+competition (Makridakis et al., 2022). On the holdout year its mean absolute error is
+{{ demand.forecast.model.mae | num(3) }} units against {{ demand.forecast.seasonal_naive.mae | num(3) }}
+for a seasonal naive forecast. Its {{ demand.forecast.interval_nominal | share(0) }} interval
+covers {{ demand.forecast.model.interval_coverage | share(1) }} of outcomes, so the interval is
+too wide. Gate A, the check that simulated demand reproduces the held-out year, passed: weekly
+error {{ demand.gate_a.checks.weekly_mape.value | share(1) }} (limit
+{{ demand.gate_a.checks.weekly_mape.threshold | share(0) }}), daily distribution distance
+{{ demand.gate_a.checks.daily_ks.value | num(3) }} (limit {{ demand.gate_a.checks.daily_ks.threshold }})
+and SNAP uplift error {{ demand.gate_a.checks.snap_uplift.value | share(1) }} (limit
+{{ demand.gate_a.checks.snap_uplift.threshold | share(0) }}).
+
+### 2.2 Simulator and Domain Randomization
+
+Each world-episode runs {{ cfg.env.episode_length }} days from a random start date. It redraws
+the late-delivery rate, warehouse fill rate, demand noise, holding rate and margin within the
+plan's test ranges. In {{ cfg.env.shocks.probability | share(0) }} of episodes it injects a demand
+jump of {{ cfg.env.shocks.jump_multiplier | join(" to ") }} times or a drop to
+{{ cfg.env.shocks.drop_multiplier | join(" to ") }} times for {{ cfg.env.shocks.duration_days | join(" to ") }}
+days. Training across randomized conditions is a standard way to make a policy hold up when
+reality differs from the simulator (Tobin et al., 2017). The store lead time is
+{{ cfg.env.lead_time.base_days }} days with {{ cfg.env.lead_time.late_rate | share(0) }} of
+orders late, and the warehouse fills {{ cfg.env.warehouse.fill_rate | share(0) }} of requests;
+both stand in for Walmart's supplier on-time and in-full targets (SupplyChainBrain, 2024).
+The fixed order cost K was calibrated so that a tuned (s,S) policy orders about
+{{ calibration.target }} times a week. The calibration did not converge: even at the lowest K
+in the search range, {{ calibration.fixed_order_cost }}, tuned (s,S) ordered
+{{ calibration.orders_per_week | num(2) }} times a week, so K stayed at that bound. Record noise, which the plan adds because store inventory records are often
+wrong (DeHoratius & Raman, 2008), was off in this run.
+
+### 2.3 SageMaker Job
+
+The training job `{{ training.job }}` ran on one `{{ job.instance_type }}` with managed spot
+{{ "on" if job.spot else "off" }}. It trained {{ training.run_info.num_timesteps | count }}
+timesteps in {{ (job.training_seconds / 60) | num(1) }} minutes and was billed for
+{{ job.billable_seconds | count }} seconds, {{ (1 - job.billable_seconds / job.training_seconds) | share(0) }}
+less than on-demand time. Checkpoints went to S3 every
+{{ cfg.training.checkpoint_freq_timesteps | count }} timesteps, each with a completion marker,
+so a reclaimed spot instance resumes from the last complete one.
+{{ "The job was not interrupted." if training.run_info.resumed_from is none else "The job resumed from a checkpoint." }}
+Every {{ cfg.training.evaluation.eval_freq_timesteps | count }} timesteps the deterministic policy
+was scored on a validation slice, the last {{ cfg.training.evaluation.validation_days }} days of
+the training window, which training never sees. The saved best model is the one with the
+lowest validation cost at a fill rate no lower than the best so far.
+
+### 2.4 CloudWatch Monitoring
+
+Every finished world-episode writes a `METRIC` line and every validation run an `EVAL` line
+to the job log. The estimator's metric definitions turn them into CloudWatch series:
+`train:reward`, `train:cost`, `train:fill_rate`, `train:worst_fill_rate`,
+`train:floor_breaches` and `validation:*`. `rl-inventory aws monitor` saved
+{{ training.cloudwatch["train:reward"].n }} per-minute points of `train:reward` over
+{{ training.cloudwatch["train:reward"].minutes | num(0) }} minutes. Figure {{ fig("training/cloudwatch") }}
+sets them beside the per-episode history from the job's output; both show the same rise and
+plateau.
+
+{{ figure("training/cloudwatch", "Training reward as CloudWatch recorded it (per-minute mean, left) and per episode from the job output (right)") }}
+
+### 2.5 Reward Over Time
+
+Figure {{ fig("training/reward_over_time") }} shows the reward of each of the
+{{ hist.episodes }} training world-episodes. The mean reward was {{ hist.reward_thirds[0] | num(2) }},
+{{ hist.reward_thirds[1] | num(2) }} and {{ hist.reward_thirds[2] | num(2) }} in the first,
+middle and last third of training. It rose early and then plateaued. The
+{{ hist.shock_episodes }} shock episodes make the deepest dips. Over all episodes, holding was
+{{ hist.cost_share.holding_cost | share(0) }} of training cost, lost sales
+{{ hist.cost_share.lost_sales_cost | share(0) }} and ordering
+{{ hist.cost_share.ordering_cost | share(0) }}.
+
+{{ figure("training/reward_over_time", "Reward per training episode, with a 10-episode rolling mean; crosses mark shock episodes", note="The reward is the mean scaled return per store-item: cost divided by mean demand times price, negated.") }}
+
+Per-episode cost and fill rate are noisy because every episode draws its own items, start
+date, costs and shock (Figure {{ fig("training/cost_and_fill") }}). The chain's fill rate
+averaged {{ hist.fill_rate_mean | num(4) }} over training episodes and fell to
+{{ hist.fill_rate_min | num(4) }} in the worst one.
+
+{{ figure("training/cost_and_fill", "Raw cost (top) and chain and worst-store fill rate (bottom) per training episode") }}
+
+The validation slice gives the cleaner signal (Table {{ tab("validation") }}). Validation cost
+fell from {{ training.evaluations[0].total_cost | num(0) }} at the first evaluation to a minimum
+of {{ training.min_evaluation.total_cost | num(0) }} at
+{{ (training.min_evaluation.timestep / 1e6) | num(0) }}M timesteps, then drifted. The saved best
+model is evaluation
+{{ training.best_evaluation }}, with validation cost {{ training.best.total_cost | num(1) }} at
+fill rate {{ training.best.fill_rate | num(5) }}. The cheaper
+{{ (training.min_evaluation.timestep / 1e6) | num(0) }}M model was not kept, because its fill
+rate ({{ training.min_evaluation.fill_rate | num(5) }}) was below the best so far. That is the
+plan's rule, applied the same way to every run.
+
+{{ table("validation", "Validation slice results during training, deterministic policy") }}
+
+| Evaluation | Timesteps (M) | Cost | Fill rate | Worst-store fill | Floor breaches | New best |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for e in training.evaluations %}
+| {{ e.evaluation }} | {{ (e.timestep / 1e6) | num(1) }} | {{ e.total_cost | num(0) }} | {{ e.fill_rate | num(5) }} | {{ e.worst_store_fill_rate | num(4) }} | {{ e.floor_breaches | num(0) }} | {{ "yes" if e.is_best else "no" }} |
+{% endfor %}
+
+### 2.6 Challenges and Adjustments
+
+- **Late-launched items.** The first sample held items that went on sale late, so no
+  365-day episode with its demand history could start, and the simulator stopped. The sample
+  was limited to items on sale long enough for an episode. The first SageMaker job then failed
+  for the same reason, because training also holds back the
+  {{ cfg.training.evaluation.validation_days }}-day validation slice. The limit is now
+  {{ sample.min_on_sale_days | count }} days, and the config refuses a shorter one.
+- **Tuning memory.** Baseline tuning ran out of memory with one worker per CPU, so it ran
+  with fewer workers. The worker count was left out of the tuning cache key so the cached
+  parameters stayed valid.
+- **Instance quota.** The first AWS account had a quota of 0 for `{{ job.instance_type }}`
+  training, so the stack was removed there and provisioned in a second account.
+- **Old model configs.** Round 2 added `reward` and `experiments` config sections, and the
+  saved config of a model trained before them would not load for evaluation or serving.
+  Both sections are now optional.
+- **Endpoint handler.** The serving toolkit passes its own context object as an extra
+  argument to any handler with one more parameter than it supplies. `input_fn` had an
+  optional third parameter, so it received that object instead of the model and every
+  request failed. The handler now takes exactly two parameters, and a test checks every
+  handler's signature.
+- **Calibrated K.** K is at the lower bound of its search range (Section 2.2): tuned (s,S)
+  orders less often than the plan's target even when an order costs
+  {{ calibration.fixed_order_cost }}. Ordering is still {{ (ppo.ordering_cost.mean / ppo.total_cost.mean) | share(0) }}
+  of PPO's holdout cost, because the totals are small; the K stress tests (×0.5 and ×2) show
+  how much the result depends on it.
+
+## 3 Evaluation
+
+### 3.1 Metrics
+
+Accuracy needs labels, and a replenishment policy has none: no "right" days-of-cover target
+exists for a given day. The policy is judged on what it costs and how much demand it serves
+over the held-out year, in {{ m.replications }} replications with common random numbers, so
+every policy faces the same demand and lead-time draws. The measures are total cost and its
+three parts, cumulative reward, fill rate (sales over de-censored demand), the worst store's
+fill rate, floor breaches, orders per pair-week and the SNAP gap (SNAP-day minus other-day
+fill rate). Intervals are two-sided {{ m.confidence | share(0) }} t intervals, and differences
+are paired against the best baseline. The baselines are base-stock, (s,S), capped base-stock
+(Xin, 2021) and a forecast newsvendor (Madeka et al., 2022), each tuned in the same
+simulator.
+
+### 3.2 Holdout Results
+
+{{ names[best] }} is the cheapest baseline. Table {{ tab("holdout") }} and
+Figure {{ fig("eval/cost_by_policy") }} compare every policy on the base case. PPO costs
+{{ ppo.total_cost.mean | num(1) }} against {{ bb.total_cost.mean | num(1) }}, a paired difference of
+{{ diff.total_cost | ci(1) }}. It serves slightly more demand: fill rate
+{{ ppo.fill_rate.mean | num(4) }} against {{ bb.fill_rate.mean | num(4) }}, difference
+{{ diff.fill_rate | ci(4) }}. The worst store's fill rate and the floor breaches do not differ
+measurably; both intervals include 0. PPO beats base-stock, (s,S) and capped base-stock by wide
+margins.
+
+{{ table("holdout", "Holdout base case: mean over " ~ m.replications ~ " replications, with 95% intervals for PPO and the best baseline") }}
+
+| Policy | Total cost | Holding | Lost sales | Ordering | Fill rate | Worst store | Floor breaches | Orders / pair-week | Saving vs best |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for key in m.policies %}
+{% set p = P[key] %}
+{% if key in ["ppo", best] %}
+| {{ names[key] }} | {{ p.total_cost | ci(1) }} | {{ p.holding_cost.mean | num(1) }} | {{ p.lost_sales_cost.mean | num(1) }} | {{ p.ordering_cost.mean | num(1) }} | {{ p.fill_rate | ci(4) }} | {{ p.worst_store_fill_rate.mean | num(4) }} | {{ p.floor_breaches.mean | num(1) }} | {{ p.orders_per_pair_week.mean | num(2) }} | {{ base.saving_pct[key] | percent(1) }} |
+{% else %}
+| {{ names[key] }} | {{ p.total_cost.mean | num(1) }} | {{ p.holding_cost.mean | num(1) }} | {{ p.lost_sales_cost.mean | num(1) }} | {{ p.ordering_cost.mean | num(1) }} | {{ p.fill_rate.mean | num(4) }} | {{ p.worst_store_fill_rate.mean | num(4) }} | {{ p.floor_breaches.mean | num(1) }} | {{ p.orders_per_pair_week.mean | num(2) }} | {{ base.saving_pct[key] | percent(1) }} |
+{% endif %}
+{% endfor %}
+
+*Note.* Saving is 100 × (best − policy) / best, so a negative value costs more than
+{{ names[best] }}. The Hybrid uses the Gate B table, which chose {{ names[best] }} in every
+segment, so it equals {{ names[best] }}.
+
+{{ figure("eval/cost_by_policy", "Total holdout cost by policy, mean with 95% interval") }}
+
+The cost split explains the gap (Figure {{ fig("eval/cost_components_by_policy") }}).
+Holding is {{ hold_share | share(0) }} of PPO's cost against {{ bb_hold_share | share(0) }} of
+{{ names[best] }}'s. PPO ends the day with {{ dg.days_of_cover_held | num(2) }} days of cover
+against {{ m.diagnostics[best].days_of_cover_held | num(2) }} and orders
+{{ ppo.orders_per_pair_week.mean | num(2) }} times per pair-week against
+{{ bb.orders_per_pair_week.mean | num(2) }}. The extra stock saves
+{{ (bb.lost_sales_cost.mean - ppo.lost_sales_cost.mean) | num(0) }} in lost sales and
+{{ (bb.ordering_cost.mean - ppo.ordering_cost.mean) | num(0) }} in ordering, but costs
+{{ (ppo.holding_cost.mean - bb.holding_cost.mean) | num(0) }} more in holding.
+
+{{ figure("eval/cost_components_by_policy", "Holdout cost by component and policy") }}
+
+**Stores.** PPO's fill rate is at or above {{ names[best] }}'s at every store
+(Figure {{ fig("eval/fill_rate_by_store") }}). Its worst store reaches
+{{ ppo.worst_store_fill_rate.mean | num(4) }}, far above the {{ cfg.env.floor | share(0) }} floor.
+
+{{ figure("eval/fill_rate_by_store", "Holdout fill rate by store and policy") }}
+
+**Segments.** Table {{ tab("segments") }} and Figure {{ fig("eval/segment_heatmap") }} split
+the result by category and velocity. PPO costs more than {{ names[best] }} in every segment,
+from {{ (-(m.segment_saving_pct.ppo.values() | max)) | num(1) }}% to
+{{ (-(m.segment_saving_pct.ppo.values() | min)) | num(1) }}% more. Two patterns show. In the
+fast and medium segments PPO holds more stock and loses fewer sales, yet still costs more;
+order-up-to rules are close to optimal for such items when a lost sale costs much more than
+a day of holding (Huh et al., 2009). In the slow segments the pattern reverses: PPO's fill
+rate is lower than {{ names[best] }}'s, because a slow item's rare lost sale gives the policy
+little to learn from.
+
+{{ table("segments", "Holdout cost by segment: PPO against " ~ names[best]) }}
+
+| Segment | PPO cost | {{ names[best] }} cost | PPO saving | PPO fill | {{ names[best] }} fill | Gate B | Scenarios failed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+{% for seg in m.segments %}
+| {{ seg }} | {{ ppo["segment." ~ seg ~ ".total_cost"].mean | num(0) }} | {{ bb["segment." ~ seg ~ ".total_cost"].mean | num(0) }} | {{ m.segment_saving_pct.ppo[seg] | percent(1) }} | {{ ppo["segment." ~ seg ~ ".fill_rate"].mean | num(4) }} | {{ bb["segment." ~ seg ~ ".fill_rate"].mean | num(4) }} | {{ gate.segments[seg].verdict }} | {{ gate.segments[seg].failed_in | length }} of {{ gate.scenarios | length }} |
+{% endfor %}
+
+{{ figure("eval/segment_heatmap", "PPO's cost saving against the best baseline by category and velocity segment (negative = PPO costs more)") }}
+
+**Stress tests.** Each scenario changes one assumption, under the same seeds, without
+retuning or retraining (Table {{ tab("stress") }}, Figure {{ fig("eval/stress_results") }}).
+PPO costs less than the best baseline only with injected shocks:
+{{ shock.saving_pct.ppo | percent(1) }} with shocks on, and {{ h4s.saving_pct.ppo | percent(1) }}
+with 85% warehouse supply plus shocks. Both intervals are wide. With its shock fallback, PPO
+saves {{ shock.saving_pct.ppo_guarded | percent(1) }} and {{ h4s.saving_pct.ppo_guarded | percent(1) }}
+in those two scenarios. The worst scenarios are a 4-day lead time
+({{ m.scenarios["base_lead_days=4"].saving_pct.ppo | percent(1) }}, fill rate
+{{ m.scenarios["base_lead_days=4"].policies.ppo.fill_rate.mean | num(4) }}) and a 40% holding
+rate ({{ m.scenarios["holding_rate=0.4"].saving_pct.ppo | percent(1) }}): a policy that holds too
+much stock pays most when stock is dear or the pipeline is long.
+
+{{ table("stress", "Stress scenarios: PPO and PPO with its fallback against the best baseline") }}
+
+| Scenario | Best baseline | PPO cost | Best cost | PPO saving | PPO + fallback saving | PPO fill | Best fill | PPO breaches |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+{% for key, sc in m.scenarios.items() if sc.group not in ["base", "floor"] %}
+| {{ key }} | {{ names[sc.best_baseline] }} | {{ sc.policies.ppo.total_cost.mean | num(0) }} | {{ sc.policies[sc.best_baseline].total_cost.mean | num(0) }} | {{ sc.saving_pct.ppo | percent(1) }} | {{ sc.saving_pct.ppo_guarded | percent(1) }} | {{ sc.policies.ppo.fill_rate.mean | num(4) }} | {{ sc.policies[sc.best_baseline].fill_rate.mean | num(4) }} | {{ sc.policies.ppo.floor_breaches.mean | num(1) }} |
+{% endfor %}
+
+{{ figure("eval/stress_results", "PPO's cost saving against the best baseline in each stress scenario") }}
+
+### 3.3 Gate B
+
+Gate B lets PPO into a segment only if it costs less than the segment's best baseline at a
+fill rate no lower, on the holdout base case and in every stress scenario. The result is
+**{{ gate.overall }}**: {{ failing | length }} of {{ n_seg }} segments fail
+{%- if failing %}, each in {{ failing | map(attribute="failed_in") | map("length") | min }} to
+{{ failing | map(attribute="failed_in") | map("length") | max }} of the
+{{ gate.scenarios | length }} scenarios{% endif %}.
+{% if failing | length == n_seg %}
+The Hybrid policy, which would deploy PPO where it passed, therefore uses {{ names[best] }}
+everywhere. By the plan's own rule, the chain would keep {{ names[best] }}.
+{% else %}
+The Hybrid policy deploys PPO in the {{ n_seg - (failing | length) }} segments that passed and
+the best baseline elsewhere.
+{% endif %}
+
+### 3.4 Hypotheses
+
+Table {{ tab("hypotheses") }} gives the plan's five hypotheses. One is supported.
+
+{{ table("hypotheses", "The plan's hypotheses on the holdout year") }}
+
+| | Hypothesis | Result | Measured |
+| --- | --- | --- | --- |
+{% for id in ["H1", "H2", "H3", "H4", "H5"] %}
+| {{ id }} | {{ hyp[id].statement }} | **{{ hyp[id].status }}** | {{ hyp[id].reason }} |
+{% endfor %}
+
+H3 fails because the floor never binds: raising it from 90% to 95% moves PPO's cost by
+{{ hyp.H3.measured.cost_diff | num(1) }} and its worst store's fill rate by
+{{ hyp.H3.measured.worst_fill_diff | num(5) }}, neither measurably (Figure {{ fig("eval/floor_tradeoff") }}).
+H4 holds because the fallback limits PPO's loss under stress to
+{{ hyp.H4.measured.ppo_guarded_loss | num(0) }} against {{ hyp.H4.measured.best_baseline_loss | num(0) }}
+for {{ names[best] }}.
+
+{{ figure("eval/floor_tradeoff", "PPO's cost and worst-store fill rate at floors of 90%, 92.5% and 95%") }}
+
+### 3.5 Endpoint
+
+`rl-inventory aws deploy-eval` deployed the model to one `{{ endpoint.instance_type }}`
+endpoint, sent {{ endpoint.records }} holdout records in {{ endpoint.requests }} requests of
+{{ endpoint.batch_size }}, compared every answer with the local handler, and deleted the
+endpoint, its config and the model {{ (endpoint.endpoint_lifetime_seconds / 60) | num(1) }} minutes
+after it started. {% if endpoint.parity %}Parity held: {{ endpoint.mismatches }} mismatches and
+{{ endpoint.errors }} errors. {% if endpoint.fallback_records %}{{ endpoint.fallback_records }} records
+were answered by the base-stock fallback.{% else %}No record took the base-stock fallback: stale
+records need the tuned base-stock table, so the endpoint's fallback path was not exercised in
+this run.{% endif %} The latency per request was
+{{ endpoint.latency_ms_p50 | num(0) }} ms at the median and {{ endpoint.latency_ms_p95 | num(0) }} ms
+at the 95th percentile. {% else %}Parity failed: {{ endpoint.errors }} of {{ endpoint.requests }}
+requests returned an error and {{ endpoint.mismatches }} answers differed. {% endif %}
+The serving image ships PyTorch 2.6, older than Stable-Baselines3 2.9 accepts, so the endpoint
+installs a newer PyTorch at start-up; a custom image or the serverless option in `docs/aws.md`
+would avoid that delay.
+
+### 3.6 Strengths and Weaknesses
+
+**Strengths.** The system runs end to end on SageMaker, from data to a served model, with
+every result reproducible from a config and a seed. PPO serves more demand than every
+baseline, and it costs {{ (1 - ppo.total_cost.mean / P.ss.total_cost.mean) | share(0) }} to
+{{ (1 - ppo.total_cost.mean / P.capped_base_stock.total_cost.mean) | share(0) }} less than
+base-stock, (s,S) and capped base-stock. It keeps every store far above the
+floor, and with the fallback it handles shocks better than {{ names[best] }}.
+
+**Weaknesses.** PPO costs {{ (-base.saving_pct.ppo) | num(1) }}% more than {{ names[best] }} and
+loses in every segment, so the plan's gate keeps it out of every store.
+
+**Did the policy settle on a suboptimal solution?** Yes, but not by collapsing onto one
+action. The deterministic policy's action entropy is {{ dg.entropy_bits | num(2) }} bits against
+a maximum of {{ max_entropy_bits | num(2) }} for a uniform pick, its most common target (k = {{ dg.top_k | num(0) }}) covers only
+{{ dg.top_share | share(1) }} of pair-days, and k = 0 and k = {{ cfg.env.max_days_of_cover }}
+take {{ dg.share_k0 | share(1) }} and {{ dg.share_kmax | share(1) }}
+(Figure {{ fig("eval/action_histogram") }}). The policy jumps between distant targets for
+similar states. The feature ranking agrees: the day of the week moves k about as much as the
+demand history does (Figure {{ fig("eval/feature_importance") }}). This is a permutation
+ranking; the plan's production method is SHAP (Lundberg & Lee, 2017). The training curves
+show why the policy stopped improving. The KL divergence per update fell from
+{{ tb.approx_kl.first | num(4) }} to {{ "%.1e" | format(tb.approx_kl.last) }} and the clip
+fraction from {{ tb.clip_fraction.first | num(3) }} to {{ tb.clip_fraction.last | num(3) }}, as
+the learning rate decayed to {{ "%.1e" | format(tb.learning_rate.last) }}. The training policy's
+entropy only fell from {{ tb.entropy_bits.first | num(2) }} to {{ tb.entropy_bits.last | num(2) }}
+bits. The policy kept exploring while its updates shrank to nothing, and validation cost
+stopped improving after about {{ (training.min_evaluation.timestep / 1e6) | num(0) }}M timesteps.
+
+{{ figure("eval/action_histogram", "Share of holdout pair-days at each days-of-cover target k, PPO") }}
+
+{{ figure("eval/feature_importance", "Permutation importance: mean change in the chosen k, in days of cover, when one feature is shuffled") }}
+
+## 4 Improvements
+
+### 4.1 Diagnosis
+
+The logs point to three causes (`docs/experiments/round-2-diagnosis.md`). First, the policy
+was under-trained: the updates were small from the start and the linear learning-rate decay
+stopped learning in the last quarter. Second, the entropy bonus kept the policy close to
+uniform. Third, the policy was too risky in the brief's sense: it held too much stock.
+Holding is {{ hold_share | share(0) }} of its cost, and the fill rate it buys is above every
+baseline's. The too-conservative case, which would call for a larger reward for bold actions,
+does not apply.
+
+### 4.2 Round 2 Changes
+
+Each round 2 experiment changes one setting of the current run (Table {{ tab("round2") }}).
+The planned design was 5 experiments with 3 seeds at {{ cfg.training.total_timesteps | count }}
+timesteps. To keep the spot runtime under 15 minutes, the sweep ran 1 seed at
+{{ (sweep.specs.control.total_timesteps / 1e6) | num(0) }}M timesteps, plus an unchanged
+**control** at the same budget, because the {{ (cfg.training.total_timesteps / 1e6) | num(0) }}M
+current best cannot be compared with {{ (sweep.specs.control.total_timesteps / 1e6) | num(0) }}M
+runs. All {{ sweep.jobs }} jobs ran at once on `{{ sweep.instance_type }}` spot instances. The
+longest trained for {{ (sweep.longest_training_seconds / 60) | num(1) }} minutes, and together they
+billed {{ (sweep.billable_seconds / 60) | num(1) }} instance-minutes. The winner rule is ADR-045's:
+lower validation cost than the control at a fill rate no lower, on the training window only.
+
+{{ table("round2", "Round 2 experiments: one change each from the current run") }}
+
+| Experiment | Change | Reason |
+| --- | --- | --- |
+| control | none | Same budget and seed as the experiments |
+| lr-1e-3 | {% for k, v in sweep.specs["lr-1e-3"].overrides.items() %}`{{ k }}` = {{ v }}{% endfor %} | The brief's learning-rate adjustment, toward larger updates |
+| lr-constant | {% for k, v in sweep.specs["lr-constant"].overrides.items() %}`{{ k }}` = {{ v }}{% endfor %} | The decay stopped learning in the last quarter |
+| ent-coef-0001 | {% for k, v in sweep.specs["ent-coef-0001"].overrides.items() %}`{{ k }}` = {{ v }}{% endfor %} | Less exploration, so the policy commits to its best targets |
+| gamma-095 | {% for k, v in sweep.specs["gamma-095"].overrides.items() %}`{{ k }}` = {{ v }}{% endfor %} | The brief's discount factor: a horizon of about 20 days |
+| excess-cover | {% for k, v in sweep.specs["excess-cover"].overrides.items() %}`{{ k }}` = {{ v }}{% if not loop.last %}, {% endif %}{% endfor %} | Reward refinement for the too-risky case: a training-only penalty per unit-day above the cover threshold, as a multiple of price |
+
+### 4.3 Before and After
+
+Table {{ tab("sweep") }} and Figure {{ fig("sweep/reward_curves") }} give the validation results.
+The control's best validation model costs {{ ctrl.cost | num(1) }} at fill rate
+{{ ctrl.fill_rate | num(4) }}; the {{ (cfg.training.total_timesteps / 1e6) | num(0) }}M current best
+reached {{ training.best.total_cost | num(1) }}.
+{% if sweep.comparison.winner is none %}
+**No experiment won.** Three cost less than the control: excess-cover
+({{ sweep.experiments["excess-cover"].saving_pct | percent(1) }}), lr-constant
+({{ sweep.experiments["lr-constant"].saving_pct | percent(1) }}) and ent-coef-0001
+({{ sweep.experiments["ent-coef-0001"].saving_pct | percent(1) }}). Each did so at a lower fill
+rate, and the rule allows no fill tolerance. The excess-cover penalty did what it was meant to
+do, cutting the stock held. But it took fill down to {{ sweep.experiments["excess-cover"].fill_rate | num(4) }}
+and raised floor breaches to {{ sweep.experiments["excess-cover"].floor_breaches | num(0) }}, against
+{{ ctrl.floor_breaches | num(0) }} for the control. lr-1e-3 cost {{ (-sweep.experiments["lr-1e-3"].saving_pct) | num(1) }}%
+more, so larger steps alone did not help, and gamma-095 was within
+{{ (sweep.experiments["gamma-095"].saving_pct | abs) | num(1) }}% of the control. Because no
+experiment qualified, none was run on the holdout year, and the current best stays. These
+results come from one seed at {{ (sweep.specs.control.total_timesteps / 1e6) | num(0) }}M timesteps,
+with {{ sweep.evaluations_per_run }} validation points per run. With one seed there is no
+estimate of seed-to-seed spread, so differences of a few percent cannot be told apart from
+noise.
+{% else %}
+**{{ sweep.comparison.winner }} won** on validation.
+{% endif %}
+
+{{ table("sweep", "Round 2 on the validation slice (training window), 1 seed per experiment") }}
+
+| Run | Validation cost | Saving vs control | Fill rate | Worst store | Floor breaches | Qualifies |
+| --- | --- | --- | --- | --- | --- | --- |
+| control | {{ ctrl.cost | num(1) }} | 0.0% | {{ ctrl.fill_rate | num(4) }} | {{ ctrl.worst_fill_rate | num(4) }} | {{ ctrl.floor_breaches | num(0) }} | — |
+{% for e in sweep.comparison.experiments %}
+| {{ e.experiment }} | {{ e.cost | num(1) }} | {{ e.saving_pct | percent(1) }} | {{ e.fill_rate | num(4) }} | {{ e.worst_fill_rate | num(4) }} | {{ e.floor_breaches | num(0) }} | {{ "yes" if e.qualifies else "no" }} |
+{% endfor %}
+
+{{ figure("sweep/reward_curves", "Round 2: training reward (left) and validation cost (right) per experiment", note="The dashed line labelled reference is the control run. The excess-cover reward is lower because it includes the training-only penalty.") }}
+{% if after is not none %}
+
+The winner's holdout evaluation (`{{ after.run_id }}`): Gate B
+**{{ after.gate.overall }}**, PPO saving {{ after.metrics.scenarios.base.saving_pct.ppo | percent(1) }}
+against {{ names[after.metrics.scenarios.base.best_baseline] }}.
+{% endif %}
+
+### 4.4 Further Suggestions
+
+- **Three seeds at the full budget.** The sweep should be rerun as planned before any
+  setting is dropped; one seed gives no estimate of the spread between seeds.
+- **A fill tolerance for selection.** The winner rule allows no fill-rate tolerance. Every
+  experiment lost {{ fill_loss.min | num(2) }} to {{ fill_loss.max | num(2) }} percentage points
+  of validation fill and was rejected outright. A small,
+  pre-stated tolerance, or a cost that prices fill directly, would make the trade explicit.
+- **A forecast feature.** {{ names[best] }} sets its target from the day's forecast quantile.
+  PPO sees only trailing 7- and 28-day demand. Adding the forecast mean and spread to the
+  observation is the most likely fix for the fast segments.
+- **Action masking.** Targets far below the inventory position order nothing, and targets far
+  above it overstock. Masking actions more than a few days from the current cover, or
+  predicting a change in k, would stop the jumps between distant targets.
+- **A continuous action with SAC.** Soft actor-critic is an off-policy method that maximizes
+  reward plus the entropy of a stochastic policy over continuous actions, reusing past
+  experience from a replay buffer (Haarnoja et al., 2018). A continuous days-of-cover target
+  would remove the whole-day rounding that costs most for fast items.
+- **Direct backpropagation.** Madeka et al. (2022) train an ordering policy through a
+  differentiable simulator built from historical data, and their policy beat newsvendor
+  baselines in simulation and in real deployments. The simulator here is numpy, so this would
+  need a differentiable rewrite.
+
+## 5 Adaptation and Scaling
+
+### 5.1 Other Business Contexts
+
+The MDP has four parts that change between settings: the state, the action, the transition
+and the reward. The fixed rules outside the policy change too.
+
+- **Hospital supplies and blood products.** Stock expires, so the state needs inventory by
+  age, and the transition removes units that pass their shelf life. The reward adds a cost
+  per expired unit, and the lost-sale cost becomes the cost of an emergency order or a
+  delayed procedure, set much higher than holding. The floor rule becomes a minimum stock per
+  hospital, and the allocation rule shares scarce units between sites. A dataset with recorded
+  stockouts (Wang et al., 2025) would let the de-censoring be checked against the truth.
+- **Pharmacy.** Demand is closer to steady but stockouts carry a patient cost, and some items
+  expire. The state adds expiry, and the floor applies per item class rather than per store.
+- **Spare parts.** Demand is rare and lumpy, like the slow segments here, where PPO did
+  worst. The state adds the installed base and failure rates, and lead times are long. The
+  heuristic baselines will often win, and the gate should be expected to keep them.
+- **Combining with dynamic pricing.** The action becomes a pair (days of cover, price change),
+  the demand model takes price as an input it can be steered by, and the reward adds revenue.
+  This also answers the brief's question the other way round: a pricing policy could be
+  adapted for inventory by adding the order to its action.
+- **Healthcare resource management.** The brief asks whether a supply-chain model can manage
+  healthcare resources. The same structure fits beds, staff shifts or ventilators: the state
+  holds occupancy and forecast admissions, the action sets capacity for the next days, the
+  transition moves patients through stays, and the cost weighs unmet need against idle
+  capacity. The fairness floor becomes a minimum service level per site.
+
+In every case the policy should run behind fixed rules that encode the constraints people
+will not trade away, as the floor does here. Neufeld et al. (2022) enforce ethical and legal
+norms over an RL agent with a component that sits outside the learned policy, and the floor
+and smoothing rules follow the same idea. A policy that has to adapt to many related settings
+could be trained across them: meta-RL learns from a distribution of tasks how to adapt
+quickly to a new one (AutoMLConf, 2023).
+
+### 5.2 Scaling Up
+
+- **More stores and categories.** The policy is shared and its inputs are scaled by each
+  pair's own demand, so a new store or category adds training data, not a new model. The
+  observation already carries store, category and department identifiers. The full M5 data
+  has 30,490 store-item series (Makridakis et al., 2022); a national chain has thousands of stores. Each daily decision is one
+  forward pass per pair, so serving scales with batch size, and a daily batch suits batch
+  transform or serverless inference better than a real-time endpoint.
+- **Training time and infrastructure.** This job trained {{ training.run_info.num_timesteps | count }}
+  timesteps on a 4-vCPU `{{ job.instance_type }}` in {{ (job.training_seconds / 60) | num(0) }}
+  minutes. Simulation is the bottleneck, and it grows with the number of pairs and days. A
+  larger instance gives more parallel worlds per job. Past one machine, simulation workers
+  would run on several instances and send their experience to one learner. Stable-Baselines3
+  runs in one process, so the project fixes the estimator's `instance_count` at 1. Ray RLlib,
+  one of the two toolkits the SageMaker RL guide lists ("Use Reinforcement Learning with Amazon SageMaker," n.d.-b),
+  is the candidate for that change; it would replace the training loop, not the simulator.
+- **Cost.** Managed spot billed {{ job.billable_seconds | count }} of {{ job.training_seconds | count }}
+  training seconds here, and the sweep's {{ sweep.jobs }} jobs billed
+  {{ sweep.billable_seconds | count }} of {{ sweep.training_seconds | count }}. Spot with
+  checkpoints should stay the default as runs grow; the checkpoints are what make
+  interruptions cheap.
+- **Multi-echelon warehouses.** A chain also decides how much each warehouse orders from
+  suppliers. That adds a second level of state (warehouse stock and pipelines) and of actions,
+  and the allocation rule becomes part of a larger network. Deep RL has been tested on
+  multi-echelon problems (Gijsbrechts et al., 2022), but the order swings that smoothing
+  limits here grow with each level (Lee et al., 1997), so the smoothing rule matters more.
+- **Learning from logged data.** At scale, a chain has years of orders from its current
+  policy. Levine (2022) argues that RL trained on large, diverse logs of past behaviour is a
+  route to more general models. Offline training on those logs, with the simulator as a check,
+  would cut the simulation cost.
+- **Drift.** A larger system sees more product launches and changing tastes. The plan's
+  monthly retraining and forecast-error monitoring (Gama et al., 2014) become more important,
+  and every retrained policy must pass the same gate.
+
+## 6 Ethics Recap
+
+- **Fill-rate floor.** The {{ cfg.env.floor | share(0) }} floor held with a wide margin: PPO's
+  worst store reached {{ ppo.worst_store_fill_rate.mean | num(4) }} and every store was at or above
+  {{ names[best] }}'s fill rate. Because the floor never bound, H3 could not show its price. The
+  floor guarded against a risk that did not occur in this simulation; it was not tested under
+  real scarcity.
+- **SNAP monitoring.** SNAP benefits are issued on state-specific schedules
+  (U.S. Department of Agriculture, Economic Research Service, 2019), and the M5 calendar flags
+  those days per state. PPO's mean
+  absolute SNAP gap was {{ ppo.snap_gap_mean_abs.mean | num(4) }} against {{ bb.snap_gap_mean_abs.mean | num(4) }}
+  for {{ names[best] }}. The difference is not measurable (H5), but neither policy under-served
+  SNAP days. De-censoring targets the feedback loop in which past stockouts teach a model that
+  demand was low (Ensign et al., 2018). Store locations were not matched to the USDA food-access
+  data the plan names (U.S. Department of Agriculture, Economic Research Service, n.d.); that
+  monitoring is still to do.
+- **Supplier smoothing.** The ±{{ cfg.env.smoothing.cap | share(0) }} cap limits the order swings that
+  amplify up a supply chain (Lee et al., 1997). It did not cost PPO anything here: with no cap
+  PPO cost {{ (m.scenarios["smoothing_cap=none"].policies.ppo.total_cost.mean - ppo.total_cost.mean) | num(0) }}
+  more, and with a ±15% cap {{ (ppo.total_cost.mean - m.scenarios["smoothing_cap=0.15"].policies.ppo.total_cost.mean) | num(0) }}
+  less. A likely reason is that the cap trims PPO's large orders, and PPO over-stocks. The floor breaches counted here are smoothing events that cut into a floor:
+  {{ ppo.floor_breaches.mean | num(1) }} a year for PPO, against
+  {{ m.scenarios["smoothing_cap=none"].policies.ppo.floor_breaches.mean | num(1) }} with no cap.
+- **Proxy objectives.** Deep RL optimizes the reward it is given, and a proxy that diverges from
+  what people want can produce behaviour nobody intended
+  ("View of The Societal Implications of Deep Reinforcement Learning," n.d.). Here the reward-shaping experiment showed the risk in
+  small: a penalty on stock lowered validation cost and also lowered fill. Keeping the floor
+  and smoothing outside the reward means no change to the reward can remove them.
+
+## Conclusion
+
+The project delivered the full pipeline the brief asks for: de-censored demand, a tested
+simulator, a shared PPO policy trained on SageMaker spot instances with CloudWatch metrics,
+a served endpoint, and a holdout evaluation with stress tests and a deployment gate. The
+policy learned something real. It serves more demand than every baseline and handles shocks
+better than the best one when its fallback is on. But it holds too much stock and costs
+{{ (-base.saving_pct.ppo) | num(1) }}% more than the forecast newsvendor, so by the plan's own rule it
+is not deployed anywhere, and {{ names[best] }} stays. A short second round found settings
+that cut validation cost by up to {{ (sweep.comparison.experiments | map(attribute="saving_pct") | max) | num(1) }}%,
+each at a small loss of fill rate, so none qualified. The next steps are a forecast feature,
+a full three-seed sweep, and a selection rule that prices fill explicitly.
+
+## References
+
+AutoMLConf. (2023, September 20). *\[AUTOML23\] A tutorial on meta-reinforcement learning* \[Video\]. YouTube. https://www.youtube.com/watch?v=XUQ9jLOZqGc
+
+Azzi, A., Battini, D., Faccio, M., Persona, A., & Sgarbossa, F. (2014). Inventory holding costs measurement: A multi-case study. *The International Journal of Logistics Management, 25*(1), 109–132. https://doi.org/10.1108/IJLM-01-2012-0004
+
+Conrad, S. A. (1976). Sales data and the estimation of demand. *Operational Research Quarterly, 27*(1), 123–127.
+
+DeHoratius, N., & Raman, A. (2008). Inventory record inaccuracy: An empirical analysis. *Management Science, 54*(4), 627–641. https://doi.org/10.1287/mnsc.1070.0789
+
+Ensign, D., Friedler, S. A., Neville, S., Scheidegger, C., & Venkatasubramanian, S. (2018). Runaway feedback loops in predictive policing. In *Proceedings of the 1st Conference on Fairness, Accountability and Transparency* (Vol. 81, pp. 160–171). PMLR.
+
+Gama, J., Žliobaitė, I., Bifet, A., Pechenizkiy, M., & Bouchachia, A. (2014). A survey on concept drift adaptation. *ACM Computing Surveys, 46*(4), Article 44. https://doi.org/10.1145/2523813
+
+Gijsbrechts, J., Boute, R. N., Van Mieghem, J. A., & Zhang, D. J. (2022). Can deep reinforcement learning improve inventory management? Performance on lost sales, dual-sourcing, and multi-echelon problems. *Manufacturing & Service Operations Management, 24*(3), 1349–1368. https://doi.org/10.1287/msom.2021.1064
+
+Haarnoja, T., Zhou, A., Abbeel, P., & Levine, S. (2018). Soft actor-critic: Off-policy maximum entropy deep reinforcement learning with a stochastic actor. In *Proceedings of the 35th International Conference on Machine Learning* (Vol. 80, pp. 1861–1870). PMLR.
+
+Huh, W. T., Janakiraman, G., Muckstadt, J. A., & Rusmevichientong, P. (2009). Asymptotic optimality of order-up-to policies in lost sales inventory systems. *Management Science, 55*(3), 404–420.
+
+Lee, H. L., Padmanabhan, V., & Whang, S. (1997). Information distortion in a supply chain: The bullwhip effect. *Management Science, 43*(4), 546–558.
+
+Levine, S. (2022, January 4). Understanding the world through action: RL as a foundation for scalable self-supervised learning. *Medium*. https://medium.com/@sergey.levine/understanding-the-world-through-action-rl-as-a-foundation-for-scalable-self-supervised-learning-636e4e243001
+
+Lundberg, S. M., & Lee, S.-I. (2017). A unified approach to interpreting model predictions. In *Advances in Neural Information Processing Systems 30* (pp. 4765–4774). Curran Associates.
+
+Madeka, D., Torkkola, K., Eisenach, C., Luo, A., Foster, D. P., & Kakade, S. M. (2022). *Deep inventory management* \[Preprint\]. arXiv. https://arxiv.org/abs/2210.03137
+
+Makridakis, S., Spiliotis, E., & Assimakopoulos, V. (2022). M5 accuracy competition: Results, findings, and conclusions. *International Journal of Forecasting, 38*(4), 1346–1364. https://doi.org/10.1016/j.ijforecast.2021.11.013
+
+Mnih, V., Kavukcuoglu, K., Silver, D., Rusu, A. A., Veness, J., Bellemare, M. G., Graves, A., Riedmiller, M., Fidjeland, A. K., Ostrovski, G., Petersen, S., Beattie, C., Sadik, A., Antonoglou, I., King, H., Kumaran, D., Wierstra, D., Legg, S., & Hassabis, D. (2015). Human-level control through deep reinforcement learning. *Nature, 518*(7540), 529–533. https://doi.org/10.1038/nature14236
+
+Nahmias, S. (1994). Demand estimation in lost sales inventory systems. *Naval Research Logistics, 41*(6), 739–757.
+
+Neufeld, E. A., Bartocci, E., Ciabattoni, A., & Governatori, G. (2022). Enforcing ethical goals over reinforcement-learning policies. *Ethics and Information Technology, 24*(4). https://doi.org/10.1007/s10676-022-09665-8
+
+Schulman, J., Wolski, F., Dhariwal, P., Radford, A., & Klimov, O. (2017). *Proximal policy optimization algorithms* \[Preprint\]. arXiv. https://arxiv.org/abs/1707.06347
+
+SupplyChainBrain. (2024). *Walmart easing delivery requirements for suppliers*. https://www.supplychainbrain.com/articles/39137-walmart-easing-delivery-requirements-for-suppliers
+
+Tobin, J., Fong, R., Ray, A., Schneider, J., Zaremba, W., & Abbeel, P. (2017). Domain randomization for transferring deep neural networks from simulation to the real world. In *2017 IEEE/RSJ International Conference on Intelligent Robots and Systems* (pp. 23–30). IEEE.
+
+U.S. Department of Agriculture, Economic Research Service. (n.d.). *Food Access Research Atlas: Large Retailer Access Map reference guide*. https://ers.usda.gov/data-products/food-access-research-atlas/documentation/large-retailer-access-map-reference-guide
+
+U.S. Department of Agriculture, Economic Research Service. (2019, August). *ERS's SNAP distribution schedule database allows for new research on program impacts*. Amber Waves. https://www.ers.usda.gov/amber-waves/2019/august/ers-s-snap-distribution-schedule-database-allows-for-new-research-on-program-impacts
+
+*Use reinforcement learning with Amazon SageMaker - Amazon SageMaker*. (n.d.-b). https://docs.aws.amazon.com/sagemaker/latest/dg/reinforcement-learning.html
+
+Varughese, J. (2026, April 6). *What is deep reinforcement learning?* IBM. https://www.ibm.com/think/topics/deep-reinforcement-learning
+
+*View of the societal implications of deep reinforcement learning*. (n.d.). https://jair.org/index.php/jair/article/view/12360/26667
+
+Walmart Inc. (2026, February 19). *Walmart reports Q4 results* \[Press release\]. https://stock.walmart.com/sec-filings/all-sec-filings/content/0000104169-26-000032/earningsreleasefy26q4.htm
+
+Wang, Y., et al. (2025). *FreshRetailNet-50K: A stockout-annotated censored demand dataset for latent demand recovery and forecasting in fresh retail* \[Preprint\]. arXiv. https://arxiv.org/abs/2505.16319
+
+Xin, L. (2021). Understanding the performance of capped base-stock policies in lost-sales inventory models. *Operations Research, 69*(1), 61–70.
+
+Zipkin, P. (2008). Old and new methods for lost-sales inventory systems. *Operations Research, 56*(5), 1256–1263. https://doi.org/10.1287/opre.1070.0471

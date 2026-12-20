@@ -1,0 +1,17 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: lr-1e-3
+description: 'The brief''s example adjustment, chosen in the direction the diagnosis supports.
+  Updates were small throughout: approx_kl peaked at 0.012 (target_kl 0.02) and the clip fraction
+  at 0.088, and the action entropy only fell from 4.45 to 4.06 bits (uniform over 22 actions
+  is 4.46), so the policy barely left uniform. A 3.3x larger step tests whether the policy
+  was under-trained. 1e-4 would move it even less, so it is not run.
+
+  '
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides:
+  training.ppo.learning_rate: 0.001
+total_timesteps: 6000000

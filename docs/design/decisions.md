@@ -787,3 +787,39 @@ year, which is reserved for the final check (plan 4.3).
   three-seed mean against a single draw. `comparison.md` lists every run, so the spread
   is visible.
 - Shaped runs are compared on raw validation cost, as ADR-044 requires.
+
+## ADR-046: The report is generated from the result files and checked for citations
+
+**Context.** The brief asks for an implementation report whose numbers come from the
+training, evaluation, endpoint and sweep runs. Numbers typed by hand go stale when a run
+is repeated, and the report must cite only the sources in the brief's reference list.
+
+**Decision.**
+- **Template plus build.** `docs/report/report.md.j2` (Jinja2) holds the text.
+  `rl-inventory report build --config configs/report.yaml` loads the metrics JSON and
+  CSV files named by the `report` config section, renders `docs/report/report.md` and
+  copies the figures it places to `docs/report/figures/`.
+- **Fail rather than guess.** The environment uses `StrictUndefined`. Number filters
+  refuse null, NaN and infinite values. A missing input names the command that writes
+  it. A placed figure without a PNG, or a figure or table that is placed but never
+  mentioned (or the reverse), stops the build. Nothing is written on failure.
+- **Numbering by first mention.** `fig()` and `tab()` number figures and tables in the
+  order the text first refers to them; `figure()` and `table()` place them with an APA
+  caption. Conditional text (for example a Gate B verdict) follows the results, so a
+  failed result is stated as plainly as a passed one.
+- **Word export.** `--docx` uses pandoc with a reference document patched to APA 7
+  styles, or python-docx when pandoc is missing.
+- **Citation check.** `scripts/check_citations.py` (standard library only) checks that
+  every in-text citation has an entry and every entry is cited, the "et al." and
+  two-author rules, alphabetical order, no `TODO-CITE`, and, with `--sources`, that
+  every entry is in the brief's list. With `--docx` it checks the hanging indents.
+  `make lint` and the CI lint job run it on `docs/report/report.md`.
+- **The report and its figures are committed;** `results/` is not.
+
+**Consequences.**
+- After a new run, the report is rebuilt, not edited. A change of result shape fails
+  the build until the template follows it.
+- The brief is not in the repository, so CI cannot check against the allowed source
+  list; `make citations` does it locally.
+- The template names the round 2 experiments and stress scenarios it discusses, so a
+  different sweep or stress grid needs template changes.

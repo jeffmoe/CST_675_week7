@@ -1,0 +1,16 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: ent-coef-0001
+description: 'Lower the entropy bonus from 0.01 to 0.001. The training policy kept 91% of
+  the maximum entropy (4.06 of 4.46 bits) after 20M steps, so the stochastic policy that collects
+  experience still picks nearly any days-of-cover value. Exploration is not the bottleneck;
+  a weaker bonus lets the policy commit to the targets it rates best.
+
+  '
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides:
+  training.ppo.ent_coef: 0.001
+total_timesteps: 6000000

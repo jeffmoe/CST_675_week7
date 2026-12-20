@@ -297,6 +297,10 @@ rl-inventory aws fetch --job <job-name>
 rl-inventory plot-training results/training/<job-name>
 ```
 
+`fetch` also writes `results/training/<job>/job_summary.json`: status, instance type,
+spot or on-demand, training and billable seconds and the spot saving, as `monitor`
+prints them. The report build reads it for the cost figures.
+
 Hyperparameters work as for local training:
 - `--set ent_coef=0.005` or `--set training.ppo.ent_coef=0.005`;
 - `--set gamma=0.95` for the brief's discount.
@@ -377,7 +381,8 @@ rl-inventory experiments compare --dir configs/experiments/round2 \
   `results/experiments/<sweep>/`. It picks the winner on the validation slice of the
   training window only. Add `--before-eval results/eval/<current best>` and
   `--after-eval results/eval/<winner job>` after evaluating the winner on the holdout,
-  for the before-vs-after table.
+  for the before-vs-after table. `compare` also writes `comparison.json`, the same
+  tables as data, which `rl-inventory report build` reads.
 - **Cost.** Each job bills like one `aws train` run. `scripts/aws_status.sh` lists the
   jobs still running.
 
@@ -446,6 +451,14 @@ There is deliberately no command that leaves an endpoint running.
 
 The exit code is 0 only when parity holds.
 
+**Handler signatures.** The inference toolkit passes a `Context` object as an extra last
+argument to any handler that declares one more parameter than it is given. An optional
+third parameter on `input_fn` therefore received the `Context`, and every request
+failed with a 500 (`'Context' object has no attribute 'config'`). The handlers now take
+exactly the toolkit's arguments (`model_fn(model_dir)`, `input_fn(body, content_type)`,
+`predict_fn(data, model)`, `output_fn(prediction, accept)`), and a unit test checks
+their arity. The request parsing with an explicit model lives in `read_request`.
+
 **Expected lifetime: about 8 to 15 minutes.**
 - Creation takes 5 to 10 minutes: the instance starts, the image is pulled and the
   requirements are installed. The health check waits up to
@@ -462,6 +475,11 @@ The handlers run on the AWS PyTorch inference CPU image 2.6.0 with Python 3.12
 (`pytorch-inference:2.6.0-cpu-py312`). That is the last CPU inference image AWS
 published, and it is out of support (ADR-042). Torch comes from the image, and the rest
 is installed from the bundle's `requirements.txt` when the container starts.
+
+The pinned stable-baselines3 needs torch 2.8 or later, so at start-up pip replaces the
+image's torch 2.6 with a newer wheel and its CUDA dependencies. Parity still held on the
+CPU instance, but the download lengthens start-up. A serving image whose torch already
+meets the pin would remove the step.
 
 ### Request and response
 

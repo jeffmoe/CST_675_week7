@@ -18,6 +18,7 @@ and extracts them to ``<results_dir>/<job>/model`` and ``<results_dir>/<job>/out
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import tarfile
 from collections.abc import Callable, Mapping, Sequence
@@ -44,6 +45,7 @@ REWARD_METRIC = "train:reward"
 METRIC_NAMES = tuple(d["Name"] for d in METRIC_DEFINITIONS)
 MODEL_ARCHIVE = "model.tar.gz"
 OUTPUT_ARCHIVE = "output.tar.gz"
+JOB_SUMMARY_FILE = "job_summary.json"
 ROLLING_EPISODES = 10
 SECONDS_PER_MINUTE = 60.0
 
@@ -303,10 +305,13 @@ def job_dir(results_dir: Path, job: str) -> Path:
 
 
 def fetch(sm: SageMakerClient, s3: S3Client, job: str, results_dir: Path) -> dict[str, Path]:
-    """Download and extract the job's model and outputs.
+    """Download and extract the job's model and outputs, and save the job's summary.
+
+    The summary (``job_summary.json``: status, instance, spot, training and billable
+    seconds) is what the implementation report reads for the job's cost.
 
     Returns:
-        ``{"model": <dir>, "output": <dir>}``.
+        ``{"model": <dir>, "output": <dir>, "summary": <job_summary.json>}``.
 
     Raises:
         AwsError: If the job has not completed or its archives are missing.
@@ -321,8 +326,12 @@ def fetch(sm: SageMakerClient, s3: S3Client, job: str, results_dir: Path) -> dic
     base = job_dir(results_dir, job)
     download_archive(s3, summary.model_uri, base / MODEL_ARCHIVE, base / "model")
     download_archive(s3, summary.output_uri, base / OUTPUT_ARCHIVE, base / "output")
+    summary_path = base / JOB_SUMMARY_FILE
+    summary_path.write_text(
+        json.dumps(dataclasses.asdict(summary), indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
     logger.info("plot it again with `rl-inventory plot-training %s`", base)
-    return {"model": base / "model", "output": base / "output"}
+    return {"model": base / "model", "output": base / "output", "summary": summary_path}
 
 
 @dataclasses.dataclass(frozen=True)

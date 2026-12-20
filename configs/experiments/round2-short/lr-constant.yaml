@@ -1,0 +1,16 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: lr-constant
+description: 'Keep the learning rate at 3e-4 for the whole run instead of decaying it linearly
+  to 0. In the last quarter of training the decayed rate drove approx_kl to 3e-7 and the clip
+  fraction to 0 (mean of the last ten updates 0.0011), so the final 5M steps changed almost
+  nothing, while validation cost had stopped improving after about 8M steps.
+
+  '
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides:
+  training.ppo.learning_rate_schedule: constant
+total_timesteps: 6000000

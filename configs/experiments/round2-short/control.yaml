@@ -1,0 +1,12 @@
+# Round 2, short budget: the round2 experiment at 6M timesteps and one seed, so the
+# whole sweep finishes in about 15 minutes. Compared with the control run below at the
+# same budget. Diagnosis: docs/experiments/round-2-diagnosis.md.
+name: control
+description: 'configs/ppo.yaml unchanged at the sweep''s 6M-step budget and seed 20261209:
+  the reference the short experiments are judged against, since the current best job trained
+  for 20M steps and is not comparable at 6M.'
+base_config: configs/ppo.yaml
+seeds:
+- 20261209
+overrides: {}
+total_timesteps: 6000000

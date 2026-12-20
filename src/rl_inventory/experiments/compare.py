@@ -41,6 +41,7 @@ EVALUATIONS_FILE = "evaluations.csv"
 BEST_STATE_FILE = "best_state.json"
 HISTORY_FILE = "reward_history.csv"
 COMPARISON_FILE = "comparison.md"
+COMPARISON_JSON = "comparison.json"
 FIGURE_FILE = "reward_curves.png"
 REFERENCE = "reference"
 HOLDOUT_METRICS = (
@@ -441,6 +442,48 @@ def write_comparison(path: Path, text: str) -> Path:
     return path
 
 
+def _finite(value: float) -> float | None:
+    return None if math.isnan(value) else value
+
+
+def _run_record(run: RunValidation) -> dict[str, Any]:
+    return {
+        "experiment": run.experiment,
+        "seed": run.seed,
+        "job": run.job,
+        "cost": run.cost,
+        "fill_rate": run.fill_rate,
+        "worst_fill_rate": run.worst_fill_rate,
+        "floor_breaches": run.floor_breaches,
+        "final_cost": run.final_cost,
+    }
+
+
+def comparison_record(
+    name: str,
+    summaries: Sequence[ExperimentSummary],
+    runs: Sequence[RunValidation],
+    reference: RunValidation,
+    winner: ExperimentSummary | None,
+    *,
+    fill_tolerance: float,
+) -> dict[str, Any]:
+    """The comparison as JSON-ready data (``comparison.json``), validation results only.
+
+    A standard deviation that is undefined (one seed) is null.
+    """
+    return {
+        "sweep": name,
+        "fill_tolerance": fill_tolerance,
+        "reference": _run_record(reference),
+        "experiments": [
+            {**dataclasses.asdict(s), "cost_sd": _finite(s.cost_sd)} for s in summaries
+        ],
+        "runs": [_run_record(r) for r in runs],
+        "winner": None if winner is None else winner.experiment,
+    }
+
+
 # --- command ----------------------------------------------------------------------------------
 
 
@@ -505,7 +548,9 @@ def compare(
             and not (training_results / job / OUTPUT_DIR / BEST_STATE_FILE).is_file()
         ):
             fetch(job)
-    runs = load_manifest_runs(manifest, training_results)
+    runs = [
+        r for r in load_manifest_runs(manifest, training_results) if r.job != args.reference_job
+    ]
     reference = load_run(training_results / args.reference_job, REFERENCE, args.reference_job)
     summaries = summarize(
         runs, reference, fill_tolerance=fill_tolerance, expected_seeds=expected_seeds
@@ -525,6 +570,10 @@ def compare(
         name, summaries, runs, reference, winner, fill_tolerance=fill_tolerance, holdout=holdout
     )
     comparison = write_comparison(out_dir / COMPARISON_FILE, text)
+    record = comparison_record(
+        name, summaries, runs, reference, winner, fill_tolerance=fill_tolerance
+    )
+    write_comparison(out_dir / COMPARISON_JSON, json.dumps(record, indent=2) + "\n")
     if winner is None:
         logger.info("no experiment beats %s on validation; the current best stays", reference.job)
     else:
