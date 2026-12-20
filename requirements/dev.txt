@@ -835,7 +835,7 @@ traitlets==5.16.1
     #   matplotlib-inline
     #   nbclient
     #   nbformat
-twine==6.2.0
+twine==7.0.0
     # via rl-inventory (pyproject.toml)
 types-pytz==2026.6.0.20261217 ; python_full_version < '3.11'
     # via pandas-stubs
