@@ -37,6 +37,21 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class RewardConfig(_Frozen):
+    """Optional training-only reward shaping (ADR-044); 0 turns a term off.
+
+    Evaluation and validation always use the raw plan 2.6 cost.
+    """
+
+    floor_breach_penalty: float = Field(
+        ge=0, description="Per unit served below the store floor, as a multiple of price."
+    )
+    excess_cover_penalty: float = Field(
+        ge=0, description="Per unit-day above excess_cover_days of cover, multiple of price."
+    )
+    excess_cover_days: float = Field(gt=0, description="Cover threshold, days of mean demand.")
+
+
 class CostConfig(_Frozen):
     """Reward cost parameters (plan Sections 2.6 and 2.7)."""
 
@@ -729,11 +744,22 @@ class SageMakerConfig(_Frozen):
         return f"{digits[0]}.{digits[1:]}"
 
 
+class ExperimentsConfig(_Frozen):
+    """Hyperparameter sweeps: ``rl-inventory aws sweep`` and ``experiments compare``."""
+
+    results_dir: Path = Field(description="comparison.md goes to <results_dir>/<sweep>/.")
+    max_runs: PositiveInt = Field(description="Most experiment files in one sweep folder.")
+    max_parallel: PositiveInt = Field(description="Most sweep jobs running at once.")
+    poll_seconds: PositiveInt = Field(description="Wait between checks for a free job slot.")
+    rolling_window: PositiveInt = Field(description="Episodes in the reward curve's mean.")
+
+
 class Config(_Frozen):
     """Root configuration."""
 
     seed: NonNegativeInt
     costs: CostConfig
+    reward: RewardConfig
     env: EnvConfig
     rl: RLConfig
     data: DataConfig
@@ -746,6 +772,7 @@ class Config(_Frozen):
     sagemaker: SageMakerConfig | None = Field(
         default=None, description="SageMaker training job settings (configs/base.yaml)."
     )
+    experiments: ExperimentsConfig
 
     @model_validator(mode="after")
     def _check_on_sale_days(self) -> Config:

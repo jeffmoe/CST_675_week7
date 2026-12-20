@@ -15,6 +15,12 @@ costs:                          # Section 2.6 reward terms; Section 2.7 assumpti
   fixed_order_cost_stress_multipliers: [0.5, 2.0]   # stress runs use 0.5 K and 2 K (2.7)
   days_per_year: 365
 
+reward:                         # training-only shaping (ADR-044); 0 = off. Evaluation,
+                                # validation and every reported cost stay the raw 2.6 cost
+  floor_breach_penalty: 0.0     # x price per unit served below the store floor that day
+  excess_cover_penalty: 0.0     # x price per unit-day of stock above excess_cover_days
+  excess_cover_days: 14.0       # = evaluation.diagnostics' hoarding threshold
+
 env:                            # Sections 2.1 to 2.5
   floor: 0.90                   # per-store fill-rate floor enforced by allocation (2.4)
   floor_report_grid: [0.90, 0.925, 0.95]
@@ -204,3 +210,11 @@ sagemaker:                      # `rl-inventory aws train`; docs/aws.md and ADR-
     eval_batch_size: 50         # records per request
     eval_stale_share: 0.05      # share of records marked stale to exercise the fallback
     results_dir: results/endpoint # endpoint_eval.json goes to <results_dir>/<run>/
+
+experiments:                    # `rl-inventory aws sweep` and `experiments compare`;
+                                # docs/experiments/ and ADR-045
+  results_dir: results/experiments  # comparison.md and figures in <results_dir>/<sweep>/
+  max_runs: 6                   # experiment files per sweep folder
+  max_parallel: 6               # sweep jobs running at once (spot quota: 10 c5.xlarge)
+  poll_seconds: 60              # wait between checks for a free job slot
+  rolling_window: 5             # episodes in the overlaid reward curve's rolling mean

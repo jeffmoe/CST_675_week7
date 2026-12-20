@@ -39,6 +39,7 @@ from rl_inventory.env.metrics import world_metrics
 from rl_inventory.env.observation import FeatureSpec, build_feature_spec
 from rl_inventory.env.panel import PairPanel
 from rl_inventory.env.scenario import Scenario, draw_scenario, history_days
+from rl_inventory.env.shaping import shaping_cost
 from rl_inventory.env.smoothing import SupplierSmoother
 
 logger = logging.getLogger(__name__)
@@ -205,7 +206,8 @@ class SharedPolicyVecEnv(VecEnv):
             drawn afresh at each of its episodes; all items when None.
 
     The reward of a slot is its day's cost divided by ``mu * price`` and negated, as in
-    :class:`~rl_inventory.env.single_env.SingleStoreItemEnv` (ADR-008).
+    :class:`~rl_inventory.env.single_env.SingleStoreItemEnv` (ADR-008), plus the optional
+    ``reward`` shaping terms of :mod:`rl_inventory.env.shaping` (ADR-044, off by default).
     """
 
     def __init__(
@@ -335,8 +337,18 @@ class SharedPolicyVecEnv(VecEnv):
         infos: list[dict[str, Any]] = []
         for w, world in enumerate(self.worlds):
             rows = self._world_slice(w)
-            result = world.engine.step(actions[rows])
-            rewards[rows] = -result.cost.total / world.scale
+            engine = world.engine
+            result = engine.step(actions[rows])
+            extra = shaping_cost(
+                self.config.reward,
+                floor=self.config.env.floor,
+                demand=result.demand,
+                sales=result.sales,
+                on_hand=engine.trace.on_hand[engine.day - 1],
+                mu=engine.inputs.mu,
+                unit_price=engine.inputs.unit_price,
+            )
+            rewards[rows] = -(result.cost.total + extra) / world.scale
             if not result.done:
                 obs[rows] = world.engine.observe()
                 infos.extend({"world": w} for _ in range(self.n_pairs))

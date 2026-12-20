@@ -1,0 +1,13 @@
+# Round 2: change from configs/ppo.yaml (job rl-inventory-ppo-20261219-224211).
+# Diagnosis: docs/experiments/round-2-diagnosis.md, "Learning dynamics".
+name: lr-1e-3
+description: >
+  The brief's example adjustment, chosen in the direction the diagnosis supports. Updates
+  were small throughout: approx_kl peaked at 0.012 (target_kl 0.02) and the clip fraction
+  at 0.088, and the action entropy only fell from 4.45 to 4.06 bits (uniform over 22
+  actions is 4.46), so the policy barely left uniform. A 3.3x larger step tests whether
+  the policy was under-trained. 1e-4 would move it even less, so it is not run.
+base_config: configs/ppo.yaml
+seeds: [20261209, 20261210, 20261211]
+overrides:
+  training.ppo.learning_rate: 1.0e-3

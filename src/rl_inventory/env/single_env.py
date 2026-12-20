@@ -5,7 +5,8 @@ window and simulates it with :class:`~rl_inventory.env.engine.InventoryEngine`.
 
 The learning reward is ``-daily_cost / (mu * price)``: dividing by the pair's typical
 daily sales value puts slow and fast sellers on one scale (docs/design/decisions.md,
-ADR-008). The raw cost components stay in ``info`` for evaluation.
+ADR-008). The optional ``reward`` shaping terms (ADR-044) are added to the learner's
+cost only. The raw cost components stay in ``info`` for evaluation.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from rl_inventory.env.engine import (
 from rl_inventory.env.observation import FeatureSpec, build_feature_spec
 from rl_inventory.env.panel import PairPanel
 from rl_inventory.env.scenario import Scenario, draw_scenario, history_days
+from rl_inventory.env.shaping import shaping_cost
 
 ObsType = npt.NDArray[np.float32]
 
@@ -130,7 +132,16 @@ class SingleStoreItemEnv(gym.Env[ObsType, np.int64]):
         result = engine.step(np.asarray([int(action)], dtype=np.int64))
         cost = result.cost
         total = float(cost.total[0])
-        reward = -total / self._scale
+        extra = shaping_cost(
+            self.config.reward,
+            floor=self.config.env.floor,
+            demand=result.demand,
+            sales=result.sales,
+            on_hand=engine.trace.on_hand[engine.day - 1],
+            mu=engine.inputs.mu,
+            unit_price=engine.inputs.unit_price,
+        )
+        reward = -(total + float(extra[0])) / self._scale
         if not result.done:
             self._last_obs = engine.observe()[0]
         days = slice(0, engine.day)

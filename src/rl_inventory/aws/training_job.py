@@ -481,8 +481,12 @@ def estimator_kwargs(
     hyper: Mapping[str, str],
     *,
     sha: str | None = None,
+    tags: Sequence[tuple[str, str]] = (),
 ) -> dict[str, Any]:
-    """Keyword arguments of ``sagemaker.pytorch.PyTorch`` (script mode on the AWS image)."""
+    """Keyword arguments of ``sagemaker.pytorch.PyTorch`` (script mode on the AWS image).
+
+    The job always carries the project tag; ``tags`` adds more (a sweep's experiment).
+    """
     sm = config.require_sagemaker()
     algo = config.require_training().algo
     environment = {"SAGEMAKER_TRAINING_MODULE": SAGEMAKER_TRAINING_MODULE}
@@ -505,7 +509,10 @@ def estimator_kwargs(
         "output_path": f"s3://{env.bucket}/{OUTPUT_PREFIX}",
         "code_location": f"s3://{env.bucket}/{CODE_PREFIX}",
         "base_job_name": f"{env.project}-{algo}",
-        "tags": [{"Key": TAG_KEY, "Value": env.project}],
+        "tags": [
+            {"Key": TAG_KEY, "Value": env.project},
+            *({"Key": k, "Value": v} for k, v in tags if k != TAG_KEY),
+        ],
         "hyperparameters": dict(hyper),
         "metric_definitions": metric_definitions(),
         "environment": environment,
@@ -550,6 +557,10 @@ class LaunchArgs:
     env_file: Path = ENV_FILE
     job_env: JobEnv | None = None
     """Bucket, role and region to use instead of reading ``env_file`` (the notebook)."""
+    job_name: str | None = None
+    """Fixed job name (a sweep's); default ``<project>-<algo>-<UTC time>``."""
+    tags: tuple[tuple[str, str], ...] = ()
+    """Tags besides the project tag."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -602,7 +613,7 @@ def prepared_job(
     config, overrides = resolve_training_config(args.config_path, settings)
     sm = config.require_sagemaker()
     algo = config.require_training().algo
-    job = job_name(env.project, algo, now or dt.datetime.now(dt.timezone.utc))
+    job = args.job_name or job_name(env.project, algo, now or dt.datetime.now(dt.timezone.utc))
     boto = None if args.dry_run else session_factory(env.profile, env.region)
     if args.data_uri:
         data_uri = args.data_uri
@@ -618,7 +629,7 @@ def prepared_job(
     with tempfile.TemporaryDirectory(prefix="rl-inventory-bundle-") as tmp:
         bundle = package_source(Path(tmp) / "source", args.config_path, sm.python_version)
         hyper = hyperparameters(config, bundle.config, overrides)
-        kwargs = estimator_kwargs(config, env, bundle, job, hyper, sha=git_sha())
+        kwargs = estimator_kwargs(config, env, bundle, job, hyper, sha=git_sha(), tags=args.tags)
         logger.info(
             "job %s on %s (spot %s, max_run %d s), image %s",
             job,

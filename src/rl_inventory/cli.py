@@ -23,7 +23,10 @@ from pydantic import ValidationError
 
 from rl_inventory import __version__
 from rl_inventory.aws.cli import main as aws_main
+from rl_inventory.aws.common import make_session
+from rl_inventory.aws.monitor import fetch as fetch_job
 from rl_inventory.aws.teardown import main as teardown_main
+from rl_inventory.aws.training_job import load_job_env
 from rl_inventory.config import Config, ConfigError, load_config
 from rl_inventory.data.download import DownloadError, download_m5
 from rl_inventory.data.prepare import PrepareError, prepare
@@ -38,6 +41,8 @@ from rl_inventory.env.engine import EngineError
 from rl_inventory.env.scenario import ScenarioError
 from rl_inventory.evaluation.pipeline import evaluate
 from rl_inventory.evaluation.runner import EvaluationError
+from rl_inventory.experiments.compare import CompareArgs, compare
+from rl_inventory.experiments.spec import ExperimentError, load_sweep
 from rl_inventory.policies.base import PolicyError
 from rl_inventory.policies.calibrate_k import CalibrationError
 from rl_inventory.policies.pipeline import POLICIES, run_calibrate_k, run_simulate, run_tune
@@ -62,6 +67,7 @@ SUBCOMMANDS: dict[str, str] = {
     "train": "Train the shared PPO policy in the simulator (plan 3.3, 4.2).",
     "plot-training": "Plot reward, cost and fill rate per episode of a training run.",
     "evaluate": "Evaluate PPO against the baselines on the holdout year; Gate B (plan 4.3).",
+    "experiments": "Compare a sweep's runs on the validation slice and pick the winner.",
     "aws": (
         "SageMaker training jobs and endpoint runs: train, monitor, fetch, deploy-eval "
         "(`rl-inventory aws --help`; docs/aws.md)."
@@ -94,10 +100,18 @@ BASELINE_ACTIONS: dict[str, str] = {
     "simulate": "Simulate one baseline over the train or holdout period.",
 }
 
+EXPERIMENT_ACTIONS: dict[str, str] = {
+    "compare": (
+        "Write <experiments.results_dir>/<sweep>/comparison.md and the reward curves; pick "
+        "the winner on validation (never the holdout)."
+    ),
+}
+
 NESTED_ACTIONS: dict[str, dict[str, str]] = {
     "data": DATA_ACTIONS,
     "demand": DEMAND_ACTIONS,
     "baselines": BASELINE_ACTIONS,
+    "experiments": EXPERIMENT_ACTIONS,
 }
 
 
@@ -142,6 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
                 if (name, action) == ("baselines", "simulate"):
                     sub.add_argument("--policy", required=True, choices=POLICIES)
                     sub.add_argument("--period", required=True, choices=["train", "holdout"])
+                if (name, action) == ("experiments", "compare"):
+                    _compare_arguments(sub)
             continue
         sub = subparsers.add_parser(name, parents=[common], help=summary, description=summary)
         if name == "train":
@@ -240,6 +256,47 @@ def _plot_training(config: Config, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _compare_arguments(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("--dir", type=Path, required=True, help="sweep folder of experiment files")
+    sub.add_argument("--reference-job", required=True, help="the current best training job")
+    sub.add_argument(
+        "--before-eval", type=Path, default=None, help="final check: results/eval/<reference>"
+    )
+    sub.add_argument(
+        "--after-eval", type=Path, default=None, help="final check: results/eval/<winner job>"
+    )
+    sub.add_argument(
+        "--fetch", action="store_true", help="download jobs not yet in sagemaker.results_dir"
+    )
+    sub.add_argument("--env-file", type=Path, default=Path(".env.aws"), help="for --fetch")
+
+
+def _experiments_compare(config: Config, args: argparse.Namespace) -> int:
+    specs = load_sweep(args.dir, config.experiments.max_runs)
+    base = load_config(specs[0].base_config, args.overrides)
+    training = base.require_training()
+    results = base.require_sagemaker().results_dir
+    fetch = None
+    if args.fetch:
+        env = load_job_env(args.env_file)
+        session = make_session(env.profile, env.region)
+        sm, s3 = session.client("sagemaker"), session.client("s3")
+
+        def fetch(job: str) -> None:
+            fetch_job(sm, s3, job, results)
+
+    compare(
+        CompareArgs(args.dir, args.reference_job, args.before_eval, args.after_eval),
+        training_results=results,
+        experiments_results=config.experiments.results_dir,
+        fill_tolerance=training.evaluation.fill_rate_tolerance,
+        window=config.experiments.rolling_window,
+        expected_seeds=len(specs[0].seeds),
+        fetch=fetch,
+    )
+    return EXIT_OK
+
+
 def _baselines_simulate(config: Config, args: argparse.Namespace) -> int:
     run_simulate(config, args.policy, args.period)
     return EXIT_OK
@@ -279,6 +336,7 @@ HANDLERS: dict[tuple[str, str | None], Handler] = {
     ("train", None): _train,
     ("plot-training", None): _plot_training,
     ("evaluate", None): _evaluate,
+    ("experiments", "compare"): _experiments_compare,
 }
 """Implemented ``(command, action)`` pairs; ``action`` is None for a flat command."""
 
@@ -303,6 +361,7 @@ _HANDLED_ERRORS = (
     TrainingError,
     PlotError,
     EvaluationError,
+    ExperimentError,
 )
 
 

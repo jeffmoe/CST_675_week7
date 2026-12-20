@@ -349,6 +349,38 @@ log (2M timesteps apart). If it would pass `max_run`, raise
 - **Logs.** The log group is `/aws/sagemaker/TrainingJobs`, with streams
   `<job>/algo-1-<timestamp>`. `monitor` prints a direct link.
 
+### Sweeps
+
+`rl-inventory aws sweep` starts every experiment of a sweep folder as spot jobs, one
+per seed (ADR-045). The folder holds one YAML file per experiment
+(`configs/experiments/round2/`, see `docs/experiments/round-2-diagnosis.md`):
+
+```bash
+rl-inventory aws sweep --dir configs/experiments/round2 --dry-run    # job list and count only
+rl-inventory aws sweep --dir configs/experiments/round2              # start them, 6 at a time
+rl-inventory aws sweep --dir configs/experiments/round2 --only lr-1e-3 --max-parallel 3
+rl-inventory experiments compare --dir configs/experiments/round2 \
+    --reference-job <current best job> --fetch
+```
+
+- **Names and tags.** Jobs are named `<project>-<sweep>-<experiment>-s<n>-<UTC time>`
+  and tagged with `project`, `sweep`, `experiment` and `seed`. The prefix matches the
+  IAM policies, so no new permission is needed.
+- **Parallel limit.** Before each launch the command counts the sweep's jobs still in
+  progress and waits `experiments.poll_seconds` while `experiments.max_parallel` (6)
+  run. Keep the limit at or below the account's quota for spot training on the
+  instance type (`ml.c5.xlarge for spot training job usage`).
+- **Record.** Every started job is added to `results/experiments/<sweep>/sweep.json`.
+  The command returns after the last job starts; the jobs run on.
+- **Compare.** `experiments compare --fetch` downloads finished jobs that are not yet
+  in `results/training/` and writes `comparison.md` and `reward_curves.png` to
+  `results/experiments/<sweep>/`. It picks the winner on the validation slice of the
+  training window only. Add `--before-eval results/eval/<current best>` and
+  `--after-eval results/eval/<winner job>` after evaluating the winner on the holdout,
+  for the before-vs-after table.
+- **Cost.** Each job bills like one `aws train` run. `scripts/aws_status.sh` lists the
+  jobs still running.
+
 ### Training from GitHub (optional)
 
 `.github/workflows/train-sagemaker.yml` starts a job from the Actions tab
