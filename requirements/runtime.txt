@@ -291,7 +291,7 @@ s3transfer==0.19.4
     # via boto3
 sagemaker==2.257.9
     # via rl-inventory (pyproject.toml)
-sagemaker-core==1.0.79
+sagemaker-core==2.33.0
     # via sagemaker
 schema==0.7.8
     # via sagemaker
