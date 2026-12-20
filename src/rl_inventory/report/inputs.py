@@ -166,8 +166,15 @@ def cloudwatch_summary(metrics: pd.DataFrame) -> dict[str, dict[str, float]]:
     return out
 
 
-def training_inputs(run_dir: Path) -> dict[str, Any]:
-    """One fetched training job: saved config, run info, validation and history."""
+def training_inputs(run_dir: Path, *, aws: bool = True) -> dict[str, Any]:
+    """One training run: saved config, run info, validation and history.
+
+    Args:
+        run_dir: The run folder, with ``model/`` and ``output/``.
+        aws: Also read the SageMaker files, ``cloudwatch_metrics.csv`` from
+            ``aws monitor`` and ``job_summary.json`` from ``aws fetch``. Without them
+            (a local run) ``cloudwatch`` and ``summary`` are None.
+    """
     fetch = f"rl-inventory aws fetch --job {run_dir.name}"
     model, output = run_dir / "model", run_dir / "output"
     config_path = model / "config.yaml"
@@ -176,7 +183,11 @@ def training_inputs(run_dir: Path) -> dict[str, Any]:
         raise ReportError(msg)
     evaluations = read_csv(output / "evaluations.csv", fetch)
     history = read_csv(output / "reward_history.csv", fetch)
-    cloudwatch = read_csv(run_dir / METRICS_FILE, f"rl-inventory aws monitor --job {run_dir.name}")
+    cloudwatch, summary = None, None
+    if aws:
+        monitor = f"rl-inventory aws monitor --job {run_dir.name}"
+        cloudwatch = cloudwatch_summary(read_csv(run_dir / METRICS_FILE, monitor))
+        summary = read_json(run_dir / JOB_SUMMARY_FILE, fetch)
     return {
         "job": run_dir.name,
         "config": yaml.safe_load(config_path.read_text(encoding="utf-8")),
@@ -187,8 +198,8 @@ def training_inputs(run_dir: Path) -> dict[str, Any]:
         "min_evaluation": evaluations.iloc[int(np.argmin(evaluations["total_cost"]))].to_dict(),
         "history": history_summary(history),
         "tensorboard": tensorboard_summary(output / "tensorboard"),
-        "cloudwatch": cloudwatch_summary(cloudwatch),
-        "summary": read_json(run_dir / JOB_SUMMARY_FILE, fetch),
+        "cloudwatch": cloudwatch,
+        "summary": summary,
     }
 
 
@@ -253,6 +264,7 @@ def figure_sources(
     metrics: Mapping[str, Any],
     sweep: Mapping[str, Any] | None,
     *,
+    aws: bool = True,
     after_dir: Path | None,
     after_metrics: Mapping[str, Any] | None,
 ) -> dict[str, Path]:
@@ -260,7 +272,8 @@ def figure_sources(
     figures = {f"eval/{Path(n).stem}": eval_dir / "figures" / n for n in metrics["figures"]}
     figures["training/reward_over_time"] = run_dir / "output" / "figures" / REWARD_FIGURE
     figures["training/cost_and_fill"] = run_dir / "output" / "figures" / COST_FILL_FIGURE
-    figures["training/cloudwatch"] = run_dir / "figures" / CLOUDWATCH_FIGURE
+    if aws:
+        figures["training/cloudwatch"] = run_dir / "figures" / CLOUDWATCH_FIGURE
     if sweep is not None:
         figures["sweep/reward_curves"] = Path(sweep["figure"])
     if after_dir is not None and after_metrics is not None:
@@ -280,7 +293,7 @@ def load_inputs(config: Config) -> tuple[dict[str, Any], dict[str, Path]]:
     eval_dir = config.evaluation.results_dir / report.run_id
     run_dir = sagemaker.results_dir / report.run_id
     evaluation = eval_inputs(eval_dir)
-    training = training_inputs(run_dir)
+    training = training_inputs(run_dir, aws=report.aws_inputs)
     sample_path = sample_dir(config.data.processed_dir, config.data.sample.mode)
     demand = config.demand.results_dir
     context: dict[str, Any] = {
@@ -293,7 +306,9 @@ def load_inputs(config: Config) -> tuple[dict[str, Any], dict[str, Path]]:
         "endpoint": read_json(
             sagemaker.endpoint.results_dir / report.run_id / EVAL_FILE,
             f"rl-inventory aws deploy-eval --job {report.run_id}",
-        ),
+        )
+        if report.aws_inputs
+        else None,
         "demand": {
             "gate_a": read_json(demand / GATE_A_FILE, "rl-inventory demand gate-a"),
             "forecast": read_json(demand / FORECAST_METRICS_FILE, "rl-inventory demand fit"),
@@ -320,6 +335,7 @@ def load_inputs(config: Config) -> tuple[dict[str, Any], dict[str, Path]]:
         run_dir,
         evaluation["metrics"],
         context["sweep"],
+        aws=report.aws_inputs,
         after_dir=after_dir,
         after_metrics=None if context["after"] is None else context["after"]["metrics"],
     )

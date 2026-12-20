@@ -113,6 +113,61 @@ def test_a_winner_evaluation_adds_its_figures(tree: tuple[Path, list[str]]) -> N
     assert "The winner's holdout evaluation" in text
 
 
+def test_a_local_build_leaves_out_the_aws_and_sweep_parts(
+    tree: tuple[Path, list[str]], tmp_path: Path
+) -> None:
+    root, overrides = tree
+    results = root / "results"
+    for name in (ri.METRICS_FILE, ri.JOB_SUMMARY_FILE):
+        (results / "training" / rif.RUN / name).rename(tmp_path / name)
+    try:
+        sets = [
+            *overrides,
+            "report.aws_inputs=false",
+            "report.sweep_dir=null",
+            f"report.out_dir={(tmp_path / 'local').as_posix()}",
+        ]
+        config = load_config(None, sets)
+        context, figures = ri.load_inputs(config)
+        assert context["endpoint"] is None
+        assert context["training"]["summary"] is None
+        assert context["training"]["cloudwatch"] is None
+        assert context["sweep"] is None
+        assert "training/cloudwatch" not in figures
+        result = rb.build(config)
+    finally:
+        for name in (ri.METRICS_FILE, ri.JOB_SUMMARY_FILE):
+            (tmp_path / name).rename(results / "training" / rif.RUN / name)
+    text = " ".join(result.markdown.read_text(encoding="utf-8").split())
+    assert "> **Local build.**" in text
+    assert "the round 2 results are left out" in text
+    assert "runs on AWS only and is not part of this build" in text
+    assert "No sweep is part of this build" in text
+    assert "CloudWatch holds metrics only for SageMaker jobs" in text
+    assert "ml.c5.xlarge" not in text
+    assert {p.name for p in result.figures}.isdisjoint(
+        {"training-cloudwatch.png", "sweep-reward_curves.png"}
+    )
+
+
+def test_a_failed_gate_a_without_a_snap_check_is_stated(
+    tree: tuple[Path, list[str]], tmp_path: Path
+) -> None:
+    _, overrides = tree
+    config = load_config(None, overrides)
+    context, figures = ri.load_inputs(config)
+    context["demand"]["gate_a"]["passed"] = False
+    context["demand"]["gate_a"]["checks"]["snap_uplift"] = {
+        "value": None,
+        "threshold": 0.05,
+        "evaluated": False,
+    }
+    result = rb.build_from(config.require_report().template, tmp_path, context, figures)
+    text = " ".join(result.markdown.read_text(encoding="utf-8").split())
+    assert "reproduces the held-out year, failed: weekly" in text
+    assert "the SNAP uplift check was not evaluated" in text
+
+
 def test_the_docx_is_written_with_python_docx_when_pandoc_is_missing(
     tree: tuple[Path, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -191,3 +246,4 @@ def test_configs_report_yaml_names_the_template_and_run() -> None:
     assert report.out_dir == Path("docs/report")
     assert report.run_id.startswith("rl-inventory-ppo-")
     assert (repo / report.template).is_file()
+    assert report.aws_inputs is True

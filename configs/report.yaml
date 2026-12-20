@@ -7,3 +7,4 @@ report:
   sweep_dir: configs/experiments/round2-short  # its comparison.json is read
   after_run_id: null              # the round-2 winner's evaluation, if one qualifies
   sources: docs/design/assignment.md  # allowed references for scripts/check_citations.py
+  aws_inputs: true                # job summary, CloudWatch and endpoint files must exist

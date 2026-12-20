@@ -14,10 +14,11 @@ machine.
 
 | Job | Make target | What it checks | Fails when |
 | --- | --- | --- | --- |
-| `lint` | `ci-lint` | `ruff check`, `ruff format --check`, `shellcheck` on `scripts/**/*.sh`, `nbstripout --verify` on `notebooks/**/*.ipynb`, `actionlint` on the workflows | Any lint or format error; a notebook with outputs; a workflow error. Skips nbstripout cleanly while `notebooks/` is empty |
+| `lint` | `ci-lint` | `ruff check`, `ruff format --check`, the report's citation check (`scripts/check_citations.py`), relative doc links (`scripts/ci/check_doc_links.py`), the tracked-file guard (`scripts/ci/check_tracked_files.py`), `shellcheck` on `scripts/**/*.sh`, `nbstripout --verify` on `notebooks/**/*.ipynb`, `actionlint` on the workflows | Any lint or format error; a citation problem; a broken relative link or anchor; a tracked data, results, model or credential file; a notebook with outputs; a workflow error |
 | `typecheck` | `ci-typecheck` | `mypy --strict` on `src/` and `scripts/` | Any type error |
 | `test (py3.10)`, `test (py3.11)` | `ci-test` | pytest without the `slow` and `aws` markers, coverage gate from `pyproject.toml` (85%). Uploads `coverage.xml` and `junit.xml` as the `test-reports-py*` artifacts | A test fails or coverage drops below 85% |
-| `security (py3.10/3.11/3.12)` | `ci-security` | `bandit -r src -ll` (medium severity and up), `pip-audit` on `requirements/runtime.txt` | A medium or high bandit finding, or a known vulnerability in a pinned runtime package |
+| `security (py3.10/3.11/3.12)` | `ci-security` | `bandit -r src scripts -ll` (medium severity and up), `pip-audit` on `requirements/runtime.txt` without the accepted lines in `requirements/audit-exceptions.txt` | A medium or high bandit finding, or a known vulnerability in a pinned runtime package that is not accepted in `docs/security.md` |
+| `secrets` | `ci-secrets` | `gitleaks git --log-opts=--all` over a full-history checkout, with a pinned gitleaks release whose SHA-256 is checked | A secret in any commit on any branch or tag |
 | `infra-lint` | `ci-infra-lint` | `cfn-lint` on `infra/**/*.yaml` and `*.yml` (now `infra/stack.yaml`, see `docs/aws.md`) | A template error. Skips cleanly when `infra/` has no templates |
 | `notebook` | `ci-notebook` | `notebooks/*.ipynb` executed with nbmake and `DRY_RUN=1` on Python 3.10 (synthetic data, no AWS; up to `NB_CELL_TIMEOUT` = 600 s a cell, 20 min in all; see `docs/aws.md`, *Notebook*) | A cell that raises or runs too long |
 | `commit-hygiene` | `hygiene` | Every commit in the PR (`base..head`, full history checkout), plus the PR title and body | Any `Co-authored-by` trailer, a "Generated with" or "Created with/by" line naming an AI tool, or the robot emoji |
@@ -41,6 +42,9 @@ Notes:
   third-party action is pinned to a full commit SHA, with its version in a trailing
   comment. Pip downloads are cached, keyed on `requirements/*.txt`. A new push to a PR
   cancels that PR's older run; runs on `main` are never cancelled.
+- **Accepted audit findings.** `requirements/audit-exceptions.txt` lists exact lock lines
+  that pip-audit skips, each explained in `docs/security.md`. A line matches only while
+  the lock pins that version, so a new pin is audited again.
 - **Pinned tool versions.** Light jobs install only their tools, with
   `pip install -c requirements/dev.txt <tool>`, so the versions match the dev lock.
   `typecheck` and `test` install the full lock with `make install-ci`.
@@ -107,10 +111,12 @@ fallback.
    ```
 
 3. `cd.yml` then builds the sdist and wheel and runs `twine check --strict`. It fails
-   if the tag doesn't match the `pyproject.toml` version. Next it creates the GitHub
-   Release with both files attached, using the `## [X.Y.Z]` section of `CHANGELOG.md`
-   as the notes (`scripts/ci/changelog_section.py`). A missing or empty section fails
-   the release. Only this release job has `contents: write`.
+   if the tag doesn't match the `pyproject.toml` version. It also writes a CycloneDX
+   SBOM of `requirements/runtime.txt` (`make sbom`), `rl_inventory-X.Y.Z-sbom.cdx.json`.
+   Next it creates the GitHub Release with the sdist, the wheel and the SBOM attached,
+   using the `## [X.Y.Z]` section of `CHANGELOG.md` as the notes
+   (`scripts/ci/changelog_section.py`). A missing or empty section fails the release.
+   Only this release job has `contents: write`.
 
 Nothing is published to PyPI.
 
@@ -138,10 +144,11 @@ Nothing is published to PyPI.
 
 ```bash
 source .venv/bin/activate          # Windows (Git Bash): source .venv/Scripts/activate
-make ci-local                      # lint, typecheck, test, security, infra-lint, notebook, hygiene
+make ci-local                      # lint, typecheck, test, security, secrets, infra-lint, notebook, hygiene
 make hygiene HYGIENE_BASE=origin/main
 ```
 
 `shellcheck` and `actionlint` come from the `shellcheck-py` and `actionlint-py` dev
 dependencies, so no system packages are needed. `ci-security` needs network access for
-pip-audit.
+pip-audit. `ci-secrets` needs a `gitleaks` binary on `PATH` (or `GITLEAKS=/path/to/it`);
+the pre-commit hook builds its own copy.

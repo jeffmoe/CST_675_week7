@@ -19,7 +19,7 @@ import importlib
 import logging
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - argv lists only, never a shell
 import tempfile
 import zipfile
 from collections.abc import Callable, Iterator, Sequence
@@ -157,7 +157,7 @@ Runner = Callable[[Sequence[str]], bytes]
 
 def _run(args: Sequence[str]) -> bytes:
     try:
-        done = subprocess.run(list(args), check=True, capture_output=True)  # noqa: S603
+        done = subprocess.run(list(args), check=True, capture_output=True)  # noqa: S603  # nosec B603
     except subprocess.CalledProcessError as exc:
         msg = f"pandoc failed: {exc.stderr.decode('utf-8', 'replace').strip()}"
         raise ReportError(msg) from exc
@@ -351,10 +351,10 @@ def write_docx_python(markdown: Path, out: Path) -> Path:
                 document.add_heading(text, level=block.level - 1)
         elif block.kind == "image":
             match = _IMAGE.match(block.lines[0])
-            assert match is not None  # noqa: S101 - blocks() only yields matching lines
-            document.add_picture(
-                str(markdown.parent / match["src"]), width=shared.Inches(IMAGE_WIDTH_INCHES)
-            )
+            if match is not None:  # always: blocks() yields only lines that match
+                document.add_picture(
+                    str(markdown.parent / match["src"]), width=shared.Inches(IMAGE_WIDTH_INCHES)
+                )
         elif block.kind == "table":
             _add_table(document, block)
         elif block.kind in {"bullet", "numbered"}:

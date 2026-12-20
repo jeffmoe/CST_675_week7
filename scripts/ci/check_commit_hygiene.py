@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
-import subprocess
+import subprocess  # nosec B404 - argv lists only, never a shell
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -73,7 +73,7 @@ def list_commits(base: str, head: str) -> list[Commit]:
     Raises:
         RuntimeError: If git fails, for example because a ref is unknown.
     """
-    result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+    result = subprocess.run(  # noqa: S603  # nosec B603 B607 - fixed git argv, no shell
         [  # noqa: S607 - git is resolved from PATH on purpose
             "git",
             "log",

@@ -265,9 +265,9 @@ def build_tree(root: Path) -> list[str]:
         {
             "passed": True,
             "checks": {
-                "weekly_mape": {"value": 0.04, "threshold": 0.15},
-                "daily_ks": {"value": 0.009, "threshold": 0.1},
-                "snap_uplift": {"value": 0.008, "threshold": 0.05},
+                "weekly_mape": {"value": 0.04, "threshold": 0.15, "evaluated": True},
+                "daily_ks": {"value": 0.009, "threshold": 0.1, "evaluated": True},
+                "snap_uplift": {"value": 0.008, "threshold": 0.05, "evaluated": True},
             },
         },
     )

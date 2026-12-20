@@ -128,6 +128,29 @@ jobs:
       - name: bandit (medium+) and pip-audit on the runtime lock
         run: make ci-security
 
+  secrets:
+    name: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Pinned release; the checksum is from the release's gitleaks_<version>_checksums.txt.
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # every commit on every branch and tag
+          persist-credentials: false
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: gitleaks over the full git history
+        run: make ci-secrets
+
   infra-lint:
     name: infra-lint
     runs-on: ubuntu-24.04
@@ -190,7 +213,7 @@ jobs:
   ci-pass:
     name: ci-pass
     if: always()
-    needs: [lint, typecheck, test, security, infra-lint, notebook, commit-hygiene]
+    needs: [lint, typecheck, test, security, secrets, infra-lint, notebook, commit-hygiene]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
