@@ -6,6 +6,9 @@
 * ``monitor --job NAME`` logs the status and spot saving, then saves and plots the
   CloudWatch metrics (:mod:`rl_inventory.aws.monitor`).
 * ``fetch --job NAME`` downloads the model and outputs to ``results/training/<job>/``.
+* ``sweep --dir configs/experiments/<sweep> [--max-parallel N] [--only NAME ...]
+  [--dry-run]`` starts one spot job per experiment and seed, at most N at once
+  (:mod:`rl_inventory.experiments.sweep`).
 * ``deploy-eval --job NAME | --model-data s3://... --config <yaml> [--samples N]`` deploys
   the policy to a real-time endpoint, checks its answers against the local model and
   deletes the endpoint, its config and the model before returning
@@ -29,6 +32,8 @@ from rl_inventory.aws.common import DEFAULT_REGION, ENV_FILE, AwsError, make_ses
 from rl_inventory.aws.training_job import LaunchArgs, launch, sagemaker_session
 from rl_inventory.config import ConfigError, load_config
 from rl_inventory.evaluation.runner import EvaluationError
+from rl_inventory.experiments.spec import ExperimentError
+from rl_inventory.experiments.sweep import SweepArgs, sweep
 from rl_inventory.training.train import TrainingError
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,19 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "monitor":
             sub.add_argument("--no-plot", dest="plot", action="store_false")
 
+    text = "Start a sweep folder's experiments as spot jobs, at most --max-parallel at once."
+    sw = actions.add_parser("sweep", parents=[common], help=text, description=text)
+    sw.add_argument(
+        "--dir", type=Path, required=True, help="sweep folder, e.g. configs/experiments/round2"
+    )
+    sw.add_argument(
+        "--max-parallel", type=int, default=None, help="default: experiments.max_parallel"
+    )
+    sw.add_argument(
+        "--only", action="append", default=[], metavar="NAME", help="run only this experiment"
+    )
+    sw.add_argument("--dry-run", action="store_true", help="list the jobs; start nothing")
+
     text = "Deploy the policy to an endpoint, check it against the local model, and delete it."
     de = actions.add_parser(
         "deploy-eval", parents=[common], help=text, description=f"{text} Nothing is left running."
@@ -112,6 +130,21 @@ def _run(ns: argparse.Namespace) -> int:
             )
         )
         logger.info("job name: %s", result.job_name)
+        return EXIT_OK
+    if ns.action == "sweep":
+        if ns.max_parallel is not None and ns.max_parallel < 1:
+            msg = "--max-parallel must be at least 1"
+            raise ExperimentError(msg)
+        jobs = sweep(
+            SweepArgs(
+                folder=ns.dir,
+                max_parallel=ns.max_parallel,
+                dry_run=ns.dry_run,
+                env_file=ns.env_file,
+                only=tuple(ns.only),
+            )
+        )
+        logger.info("%d job(s) %s", len(jobs), "planned" if ns.dry_run else "started")
         return EXIT_OK
     if ns.action == "deploy-eval":
         evaluation = ep.deploy_eval(
@@ -166,6 +199,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         TrainingError,
         ValidationError,
         EvaluationError,
+        ExperimentError,
         FileNotFoundError,
     ) as exc:
         logger.error("aws %s failed: %s", ns.action, exc)

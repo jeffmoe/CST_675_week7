@@ -706,3 +706,84 @@ full of logic is hard to test, and a cell that reaches AWS by accident costs mon
 - Dry-run results are on synthetic data and are not evidence about M5.
 - The exported HTML is the submission artifact. It is written to `results/notebook/`,
   which git ignores, and it is refused for a dry run.
+
+## ADR-044: Reward refinements shape the learning signal only
+
+**Context.** Tuning round 2 needs two levers on the reward: one for a policy that is too
+conservative (stockouts, floor breaches), standing in for the brief's "larger penalty
+for losses", and one for a policy that is too risky (excess stock, holding cost
+dominant). Earlier results must stay reproducible, and runs with and without the levers
+must remain comparable.
+
+**Decision.**
+- **Two config terms, off by default.** The new `reward` section holds
+  `floor_breach_penalty`, `excess_cover_penalty` and `excess_cover_days` (14, the
+  evaluation's hoarding threshold). Both penalties are 0 in `configs/base.yaml`, which
+  leaves the reward of ADR-008 bit for bit.
+- **Per pair and per day, priced in the pair's own currency.**
+  `rl_inventory.env.shaping.shaping_cost` adds to each pair's daily cost:
+  - `floor_breach_penalty * price * max(0, floor * demand - sales)`: the units that
+    day's sales fell short of the store floor (`env.floor`) times the pair's demand;
+  - `excess_cover_penalty * price * max(0, on_hand_end - excess_cover_days * mu)`: the
+    end-of-day units above the cover threshold.
+
+  The sum is then divided by `mu * price` like the cost, so both terms are on the same
+  scale for every pair.
+- **Pair level, not store level.** The floor is a store-level rule, but a per-pair term
+  gives each slot of the shared policy its own credit. A store-level penalty would be
+  shared out to every pair of the store, including pairs that sold everything.
+- **Learning signal only.** Both `SingleStoreItemEnv` and `SharedPolicyVecEnv` add the
+  terms to the returned reward. The engine's trace, the episode metrics, the validation
+  callback, `best_model.zip` selection and `rl-inventory evaluate` all keep the raw plan
+  2.6 cost.
+
+**Consequences.**
+- A shaped run's `reward_history.csv` `reward` column and its CloudWatch `train:reward`
+  include the penalties. Compare runs on `total_cost` or the validation cost, never on
+  reward.
+- The penalty weights are tuning choices, not modelling assumptions. They are set per
+  experiment in `configs/experiments/`, and the base case stays at 0.
+
+## ADR-045: Sweeps, and picking the winner on the training window only
+
+**Context.** Round 2 of tuning runs a handful of configurations with several seeds each
+on SageMaker spot instances. The winner must be picked without looking at the holdout
+year, which is reserved for the final check (plan 4.3).
+
+**Decision.**
+- **One YAML file per experiment.** Files in `configs/experiments/<sweep>/` hold a name,
+  a written justification, the base config, the seeds and dotted overrides.
+  - Every experiment of a sweep shares the base config and seeds, so runs are paired by
+    seed.
+  - Overrides may not touch what the comparison holds fixed: the seed, the data,
+    `training.total_timesteps`, the validation slice, the holdout evaluation, the
+    SageMaker settings.
+  - A sweep holds at most `experiments.max_runs` (6) files.
+- **`rl-inventory aws sweep`.**
+  - Starts one spot job per experiment and seed through the same `prepared_job` path as
+    `aws train`.
+  - Names each job `<project>-<sweep>-<experiment>-s<n>-<UTC time>`, which keeps the
+    prefix the IAM policies allow and fits SageMaker's 63 characters. Experiment names
+    are at most 18 characters, sweep names 12, and seeds 9.
+  - Tags each job with `project`, `sweep`, `experiment` and `seed`.
+  - Before each launch, counts the sweep's jobs still in progress and waits while
+    `max_parallel` (6, under the account's spot quota) are running.
+  - Records every started job in `results/experiments/<sweep>/sweep.json`.
+- **`rl-inventory experiments compare`.**
+  - Reads only each job's training outputs (`best_state.json`, `evaluations.csv`,
+    `reward_history.csv`), and judges each run by its best validation model, the one
+    `evaluate` would load.
+  - An experiment wins when its seed-mean validation cost is below the reference job's,
+    at a seed-mean fill rate no lower than the reference's minus
+    `training.evaluation.fill_rate_tolerance` (0), with every seed finished. Among
+    several, the cheapest wins. Otherwise the reference stays.
+- **The holdout comes last.** Only `--before-eval` and `--after-eval`, given explicitly
+  after the winner is known, read `metrics.json` and `gate_b.json`, to add the
+  before-vs-after table. A unit test spies on every file `compare` opens and checks that
+  nothing under `results/eval/` is read without them.
+
+**Consequences.**
+- The reference is one seed and the experiments are three, so the comparison sets a
+  three-seed mean against a single draw. `comparison.md` lists every run, so the spread
+  is visible.
+- Shaped runs are compared on raw validation cost, as ADR-044 requires.

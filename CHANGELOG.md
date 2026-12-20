@@ -9,6 +9,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Tuning round 2 (`exp/tuning-round-2`):
+  - `reward.floor_breach_penalty` and `reward.excess_cover_penalty` (with
+    `reward.excess_cover_days`): optional training-only shaping terms, 0 by default, in
+    `rl_inventory.env.shaping`. Evaluation and validation keep the raw plan 2.6 cost
+    (ADR-044).
+  - `rl-inventory aws sweep --dir configs/experiments/<sweep>`: one spot job per
+    experiment and seed, named `<project>-<sweep>-<experiment>-s<n>-<time>`, tagged by
+    experiment and seed, at most `experiments.max_parallel` at once; started jobs are
+    recorded in `results/experiments/<sweep>/sweep.json` (ADR-045).
+  - `rl-inventory experiments compare`: `comparison.md` and overlaid reward and
+    validation-cost curves; picks the winner on the training-window validation slice,
+    never the holdout; `--before-eval`/`--after-eval` add the holdout before-vs-after
+    table for the winner.
+  - `configs/experiments/round2/*.yaml` and `docs/experiments/round-2-diagnosis.md`.
+  - `experiments` config section; `LaunchArgs.job_name` and `LaunchArgs.tags`.
 - Repository scaffold: `rl_inventory` package (src layout, hatchling), pinned lock
   files generated with uv, Makefile, pre-commit hooks, and contributor docs.
 - Typed configuration (`rl_inventory.config`) for the plan's Section 2.3 to 2.7
