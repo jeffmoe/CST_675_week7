@@ -38,15 +38,15 @@ bleach==6.4.0
     # via kaggle
 boolean-py==5.0
     # via license-expression
-boto3==1.45.3
+boto3==1.45.8
     # via
     #   rl-inventory (pyproject.toml)
     #   moto
     #   sagemaker
     #   sagemaker-core
-boto3-stubs==1.45.3
+boto3-stubs==1.45.8
     # via rl-inventory (pyproject.toml)
-botocore==1.45.3
+botocore==1.45.8
     # via
     #   aws-xray-sdk
     #   boto3
@@ -77,7 +77,7 @@ cfn-lint==1.64.0 ; python_full_version >= '3.11'
     # via
     #   rl-inventory (pyproject.toml)
     #   moto
-chardet==7.7.0
+chardet==7.8.0
     # via cyclonedx-bom
 charset-normalizer==3.5.3
     # via
@@ -102,7 +102,7 @@ comm==0.2.3
     # via ipykernel
 contourpy==1.3.2 ; python_full_version < '3.11'
     # via matplotlib
-contourpy==1.3.3 ; python_full_version == '3.11.*'
+contourpy==1.4.0 ; python_full_version == '3.11.*'
     # via matplotlib
 contourpy==1.4.0 ; python_full_version >= '3.12'
     # via matplotlib
@@ -123,7 +123,7 @@ cyclonedx-python-lib==11.14.0
     # via
     #   cyclonedx-bom
     #   pip-audit
-debugpy==1.8.22
+debugpy==1.8.23
     # via ipykernel
 decorator==5.3.2 ; python_full_version < '3.11'
     # via ipython
@@ -153,7 +153,7 @@ farama-notifications==0.0.6
     # via gymnasium
 fastapi==0.162.5 ; python_full_version < '3.11'
     # via sagemaker
-fastapi==0.168.3 ; python_full_version >= '3.11'
+fastapi==0.168.4 ; python_full_version >= '3.11'
     # via sagemaker
 fastjsonschema==2.22.3
     # via nbformat
@@ -163,7 +163,7 @@ filelock==4.1.0 ; python_full_version < '3.11'
     #   python-discovery
     #   torch
     #   virtualenv
-filelock==4.6.2 ; python_full_version >= '3.11'
+filelock==4.7.0 ; python_full_version >= '3.11'
     # via
     #   cachecontrol
     #   python-discovery
@@ -181,7 +181,7 @@ google-pasta==0.2.0
     # via sagemaker
 graphene==3.4.3
     # via sagemaker
-graphql-core==3.2.14
+graphql-core==3.3.2
     # via
     #   graphene
     #   graphql-relay
@@ -198,7 +198,7 @@ h11==0.16.0
     # via uvicorn
 hypothesis==6.168.5 ; python_full_version < '3.11'
     # via rl-inventory (pyproject.toml)
-hypothesis==6.177.1 ; python_full_version >= '3.11'
+hypothesis==6.179.0 ; python_full_version >= '3.11'
     # via rl-inventory (pyproject.toml)
 id==1.6.1
     # via twine
@@ -260,7 +260,7 @@ jsonpatch==1.46 ; python_full_version < '3.11'
     # via cfn-lint
 jsonpatch==1.49 ; python_full_version >= '3.11'
     # via cfn-lint
-jsonpointer==3.12
+jsonpointer==3.13
     # via
     #   jsonpatch
     #   jsonschema
@@ -292,7 +292,7 @@ jupytext==1.19.8 ; python_full_version >= '3.11'
     # via kaggle
 kaggle==1.7.4.5 ; python_full_version < '3.11'
     # via rl-inventory (pyproject.toml)
-kaggle==2.2.5 ; python_full_version >= '3.11'
+kaggle==2.2.6 ; python_full_version >= '3.11'
     # via rl-inventory (pyproject.toml)
 kagglesdk==0.1.40 ; python_full_version >= '3.11'
     # via kaggle
@@ -319,7 +319,7 @@ lxml==6.2.1
     #   python-pptx
 markdown==3.10.3 ; python_full_version < '3.11'
     # via tensorboard
-markdown==3.11.4 ; python_full_version >= '3.11'
+markdown==3.11.5 ; python_full_version >= '3.11'
     # via tensorboard
 markdown-it-py==4.4.0
     # via
@@ -354,7 +354,7 @@ more-itertools==11.2.1 ; python_full_version >= '3.11' and platform_machine != '
     #   jaraco-functools
 moto==5.2.7
     # via rl-inventory (pyproject.toml)
-mpmath==1.3.0
+mpmath==1.4.1
     # via sympy
 msgpack==1.2.4
     # via cachecontrol
@@ -362,7 +362,7 @@ multiprocess==0.70.19
     # via pathos
 mypy==2.5.0
     # via rl-inventory (pyproject.toml)
-mypy-boto3-cloudformation==1.45.0
+mypy-boto3-cloudformation==1.45.4
     # via boto3-stubs
 mypy-boto3-iam==1.45.3
     # via boto3-stubs
@@ -372,7 +372,7 @@ mypy-boto3-resourcegroupstaggingapi==1.45.0
     # via boto3-stubs
 mypy-boto3-s3==1.45.0
     # via boto3-stubs
-mypy-boto3-sagemaker==1.45.2
+mypy-boto3-sagemaker==1.45.8
     # via boto3-stubs
 mypy-boto3-sts==1.45.0
     # via boto3-stubs
@@ -402,7 +402,7 @@ networkx==3.4.2 ; python_full_version < '3.11'
     # via
     #   cfn-lint
     #   torch
-networkx==3.6.1 ; python_full_version == '3.11.*'
+networkx==3.7 ; python_full_version == '3.11.*'
     # via
     #   cfn-lint
     #   torch
@@ -427,7 +427,7 @@ numpy==2.2.6 ; python_full_version < '3.11'
     #   scipy
     #   stable-baselines3
     #   tensorboard
-numpy==2.4.6 ; python_full_version == '3.11.*'
+numpy==2.5.5 ; python_full_version == '3.11.*'
     # via
     #   rl-inventory (pyproject.toml)
     #   contourpy
@@ -596,7 +596,7 @@ pydantic-settings==2.16.4 ; python_full_version >= '3.11'
     # via
     #   openapi-schema-validator
     #   openapi-spec-validator
-pygments==2.21.0
+pygments==2.21.1
     # via
     #   ipython
     #   ipython-pygments-lexers
@@ -627,7 +627,7 @@ python-dateutil==2.9.0.post0
     #   kaggle
     #   matplotlib
     #   pandas
-python-discovery==1.9.14
+python-discovery==1.9.16
     # via virtualenv
 python-docx==1.2.0
     # via rl-inventory (pyproject.toml)
@@ -675,7 +675,7 @@ referencing==0.37.0
     #   openapi-schema-validator
 regex==2026.9.29 ; python_full_version < '3.11'
     # via cfn-lint
-regex==2026.12.10 ; python_full_version >= '3.11'
+regex==2026.12.23 ; python_full_version >= '3.11'
     # via cfn-lint
 requests==2.34.2
     # via
@@ -713,13 +713,13 @@ rpds-py==0.30.0 ; python_full_version < '3.11'
     # via
     #   jsonschema
     #   referencing
-rpds-py==2026.9.1 ; python_full_version >= '3.11'
+rpds-py==2026.12.2 ; python_full_version >= '3.11'
     # via
     #   jsonschema
     #   referencing
 ruff==0.17.8
     # via rl-inventory (pyproject.toml)
-s3transfer==0.19.4
+s3transfer==0.19.5
     # via boto3
 sagemaker==2.257.9
     # via rl-inventory (pyproject.toml)
@@ -731,7 +731,7 @@ scipy==1.15.3 ; python_full_version < '3.11'
     # via
     #   rl-inventory (pyproject.toml)
     #   lightgbm
-scipy==1.17.1 ; python_full_version == '3.11.*'
+scipy==1.18.1 ; python_full_version == '3.11.*'
     # via
     #   rl-inventory (pyproject.toml)
     #   lightgbm
@@ -768,7 +768,7 @@ stack-data==0.6.3
     # via ipython
 starlette==1.7.0 ; python_full_version < '3.11'
     # via fastapi
-starlette==1.10.0 ; python_full_version >= '3.11'
+starlette==1.11.2 ; python_full_version >= '3.11'
     # via fastapi
 stevedore==5.8.0 ; python_full_version < '3.11'
     # via bandit
@@ -904,7 +904,7 @@ uvicorn==0.54.0 ; python_full_version < '3.11'
     # via sagemaker
 uvicorn==0.58.0 ; python_full_version >= '3.11'
     # via sagemaker
-virtualenv==21.14.5
+virtualenv==21.19.0
     # via pre-commit
 wcwidth==0.9.6
     # via prompt-toolkit
@@ -920,7 +920,7 @@ werkzeug==3.1.9
     #   tensorboard
 wrapt==2.5.2
     # via aws-xray-sdk
-xlsxwriter==3.3.6
+xlsxwriter==3.3.7
     # via python-pptx
 xmltodict==1.0.6 ; python_full_version < '3.11'
     # via moto
